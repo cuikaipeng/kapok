@@ -119,12 +119,12 @@ Inspired by the calm, focused craftsmanship of [CotEditor](https://github.com/co
 
 Grab prebuilt binaries from **[GitHub Releases](https://github.com/cuikaipeng/kapok/releases/latest)**:
 
-- **macOS (Universal — Apple Silicon & Intel)**: Download `kapok-0.1.0.dmg` and drag **Kapok.app** to Applications, or install via script:
+- **macOS (Universal — Apple Silicon & Intel)**: Download `Kapok-0.1.0-macOS-Universal.dmg` and drag **Kapok.app** to Applications, or install via script:
   ```sh
   curl -fsSL https://github.com/cuikaipeng/kapok/releases/latest/download/install.sh | sh
   ```
-- **Windows (x64)**: Download and extract `kapok-0.1.0-windows-amd64.zip`, then launch `Kapok.exe`.
-- **Linux (x86_64 & arm64)**: Download `.deb`, `.rpm`, or `.tar.gz`, or run the one-line user installer above (installs into `~/.local` with desktop entry & self-update support).
+- **Windows (x64)**: Download and extract `Kapok-0.1.0-Windows-x64.zip`, then launch `Kapok.exe`.
+- **Linux (x86_64 & arm64)**: Download `Kapok-0.1.0-Linux-*.deb` / `.rpm`, or run the one-line user installer above (installs into `~/.local` with desktop entry & self-update support).
 
 ---
 

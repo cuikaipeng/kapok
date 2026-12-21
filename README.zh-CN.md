@@ -119,12 +119,12 @@
 
 前往 **[GitHub Releases](https://github.com/cuikaipeng/kapok/releases/latest)** 下载各平台预编译包：
 
-- **macOS（Universal · 同时支持 Apple Silicon 与 Intel）**：下载 `kapok-0.1.0.dmg` 拖入「应用程序」，或使用脚本一键校验签名安装：
+- **macOS（Universal · 同时支持 Apple Silicon 与 Intel）**：下载 `Kapok-0.1.0-macOS-Universal.dmg` 拖入「应用程序」，或使用脚本一键校验签名安装：
   ```sh
   curl -fsSL https://github.com/cuikaipeng/kapok/releases/latest/download/install.sh | sh
   ```
-- **Windows（x64）**：下载解压 `kapok-0.1.0-windows-amd64.zip`，直接运行 `Kapok.exe`。
-- **Linux（x86_64 & arm64）**：提供 `.deb`、`.rpm`、`.tar.gz`，或直接使用上方一键脚本安装到 `~/.local`（含桌面菜单项与内置自动更新支持）。
+- **Windows（x64）**：下载解压 `Kapok-0.1.0-Windows-x64.zip`，直接运行 `Kapok.exe`。
+- **Linux（x86_64 & arm64）**：下载 `Kapok-0.1.0-Linux-*.deb` / `.rpm`，或直接使用上方一键脚本安装到 `~/.local`（含桌面菜单项与内置自动更新支持）。
 
 ---
 
