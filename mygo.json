@@ -1,0 +1,25 @@
+{
+  "name": "Kapok",
+  "slug": "kapok",
+  "identifier": "dev.kapok.editor",
+  "version": "0.1.0",
+  "icon": "resources/icon.png",
+  "out": "dist",
+  "fileAssociations": [
+    {
+      "name": "Plain Text & Markdown",
+      "ext": ["txt", "md", "markdown", "mdx", "log", "csv"],
+      "mimeType": "text/plain"
+    },
+    {
+      "name": "Source Code",
+      "ext": ["go", "rs", "py", "js", "jsx", "ts", "tsx", "c", "h", "cpp", "hpp", "java", "kt", "swift", "rb", "php", "lua", "zig", "sh", "zsh", "sql"],
+      "mimeType": "text/plain"
+    },
+    {
+      "name": "Config & Markup",
+      "ext": ["json", "jsonc", "yaml", "yml", "toml", "ini", "cfg", "xml", "html", "css", "scss", "svg", "env"],
+      "mimeType": "text/plain"
+    }
+  ]
+}

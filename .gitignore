@@ -1,0 +1,17 @@
+# Build & MyGo dev outputs
+.mygo/
+dist/
+*.exe
+*.test
+*.out
+coverage.txt
+
+# Release signing private keys (never commit!)
+*.key
+mygo-update.key
+
+# OS & editor clutter
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
