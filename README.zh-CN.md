@@ -6,10 +6,11 @@
 
 **简洁、轻盈的跨平台原生纯文本与代码编辑器 —— 基于 Go 与原生 GPU 渲染引擎构建。**
 
+[![Latest Release](https://img.shields.io/github/v/release/cuikaipeng/kapok?color=D8533E&label=Release)](https://github.com/cuikaipeng/kapok/releases/latest)
 [![Go Version](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Zero CGO](https://img.shields.io/badge/CGO__ENABLED-0-2E7B55)](https://go.dev/)
-[![Platforms](https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-原生%20GPU-4A5CD1)](#快速开始)
-[![License: MIT](https://img.shields.io/badge/License-MIT-D8533E.svg)](LICENSE)
+[![Platforms](https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-原生%20GPU-4A5CD1)](#下载安装)
+[![License: MIT](https://img.shields.io/badge/License-MIT-3B6FA8.svg)](LICENSE)
 
 [English](README.md) · **简体中文**
 
@@ -111,6 +112,19 @@
 | `Cmd/Ctrl + ,` | 打开独立设置窗口 |
 | `Cmd/Ctrl + =` / `-` / `0` | 放大 / 缩小 / 重置字号 |
 | `Cmd/Ctrl + Shift + [` / `]` | 切换上一个 / 下一个标签页 |
+
+---
+
+## 下载安装
+
+前往 **[GitHub Releases](https://github.com/cuikaipeng/kapok/releases/latest)** 下载各平台预编译包：
+
+- **macOS（Universal · 同时支持 Apple Silicon 与 Intel）**：下载 `kapok-0.1.0.dmg` 拖入「应用程序」，或使用脚本一键校验签名安装：
+  ```sh
+  curl -fsSL https://github.com/cuikaipeng/kapok/releases/latest/download/install.sh | sh
+  ```
+- **Windows（x64）**：下载解压 `kapok-0.1.0-windows-amd64.zip`，直接运行 `Kapok.exe`。
+- **Linux（x86_64 & arm64）**：提供 `.deb`、`.rpm`、`.tar.gz`，或直接使用上方一键脚本安装到 `~/.local`（含桌面菜单项与内置自动更新支持）。
 
 ---
 

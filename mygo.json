@@ -3,8 +3,15 @@
   "slug": "kapok",
   "identifier": "dev.kapok.editor",
   "version": "0.1.0",
+  "copyright": "Copyright © 2026 cuikaipeng",
+  "publisher": "cuikaipeng",
+  "license": "MIT",
   "icon": "resources/icon.png",
   "out": "dist",
+  "updates": {
+    "github": "cuikaipeng/kapok",
+    "publicKey": "3XqwuXYrJbu46+PN52IiScNY3sx0f+l5dlVpitbkxHk="
+  },
   "fileAssociations": [
     {
       "name": "Plain Text & Markdown",

@@ -6,10 +6,11 @@
 
 **A clean, airy, cross-platform plain-text & code editor built with Go and native GPU UI.**
 
+[![Latest Release](https://img.shields.io/github/v/release/cuikaipeng/kapok?color=D8533E&label=Release)](https://github.com/cuikaipeng/kapok/releases/latest)
 [![Go Version](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Zero CGO](https://img.shields.io/badge/CGO__ENABLED-0-2E7B55)](https://go.dev/)
-[![Platforms](https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-native%20GPU-4A5CD1)](#quick-start)
-[![License: MIT](https://img.shields.io/badge/License-MIT-D8533E.svg)](LICENSE)
+[![Platforms](https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-native%20GPU-4A5CD1)](#download--install)
+[![License: MIT](https://img.shields.io/badge/License-MIT-3B6FA8.svg)](LICENSE)
 
 **English** · [简体中文](README.zh-CN.md)
 
@@ -111,6 +112,19 @@ Inspired by the calm, focused craftsmanship of [CotEditor](https://github.com/co
 | `Cmd/Ctrl + ,` | Open Settings Window |
 | `Cmd/Ctrl + =` / `-` / `0` | Zoom In / Zoom Out / Reset Zoom |
 | `Cmd/Ctrl + Shift + [` / `]` | Previous / Next Tab |
+
+---
+
+## Download & Install
+
+Grab prebuilt binaries from **[GitHub Releases](https://github.com/cuikaipeng/kapok/releases/latest)**:
+
+- **macOS (Universal — Apple Silicon & Intel)**: Download `kapok-0.1.0.dmg` and drag **Kapok.app** to Applications, or install via script:
+  ```sh
+  curl -fsSL https://github.com/cuikaipeng/kapok/releases/latest/download/install.sh | sh
+  ```
+- **Windows (x64)**: Download and extract `kapok-0.1.0-windows-amd64.zip`, then launch `Kapok.exe`.
+- **Linux (x86_64 & arm64)**: Download `.deb`, `.rpm`, or `.tar.gz`, or run the one-line user installer above (installs into `~/.local` with desktop entry & self-update support).
 
 ---
 
