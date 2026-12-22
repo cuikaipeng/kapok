@@ -123,7 +123,7 @@ Grab prebuilt binaries from **[GitHub Releases](https://github.com/cuikaipeng/ka
   ```sh
   curl -fsSL https://github.com/cuikaipeng/kapok/releases/latest/download/install.sh | sh
   ```
-- **Windows (x64)**: Download and extract `Kapok-0.1.0-Windows-x64.zip`, then launch `Kapok.exe`.
+- **Windows (x64 & ARM64)**: Download and run `Kapok-0.1.0-Windows-x64-Setup.exe` or `Kapok-0.1.0-Windows-arm64-Setup.exe` (native installer with Start Menu shortcut, file associations, uninstaller & built-in auto-updates).
 - **Linux (x86_64 & arm64)**: Download `Kapok-0.1.0-Linux-*.deb` / `.rpm`, or run the one-line user installer above (installs into `~/.local` with desktop entry & self-update support).
 
 ---

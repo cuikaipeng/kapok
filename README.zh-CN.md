@@ -123,7 +123,7 @@
   ```sh
   curl -fsSL https://github.com/cuikaipeng/kapok/releases/latest/download/install.sh | sh
   ```
-- **Windows（x64）**：下载解压 `Kapok-0.1.0-Windows-x64.zip`，直接运行 `Kapok.exe`。
+- **Windows（x64 & ARM64）**：直接下载运行原生安装程序 `Kapok-0.1.0-Windows-x64-Setup.exe` 或 `Kapok-0.1.0-Windows-arm64-Setup.exe`（支持开始菜单快捷方式、文件关联、应用卸载与内置自动更新）。
 - **Linux（x86_64 & arm64）**：下载 `Kapok-0.1.0-Linux-*.deb` / `.rpm`，或直接使用上方一键脚本安装到 `~/.local`（含桌面菜单项与内置自动更新支持）。
 
 ---
