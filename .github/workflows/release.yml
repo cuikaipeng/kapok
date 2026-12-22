@@ -1,0 +1,207 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v0.1.3)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build & Publish All Platforms
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          if [[ "$TAG" != v* ]]; then
+            echo "::error::Release tag must start with 'v' (got '$TAG')"
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          PRERELEASE="false"
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run tests and vet
+        run: |
+          go test -race -count=1 ./...
+          go vet ./...
+
+      - name: Install NSIS (for Windows x64 & ARM64 installers)
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          if ! command -v makensis >/dev/null 2>&1; then
+            brew install makensis
+          fi
+          makensis -VERSION
+
+      - name: Build and sign all platform installers & delta updates
+        env:
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -z "$MYGO_UPDATER_PRIVATE_KEY" ]; then
+            echo "::error::MYGO_UPDATER_PRIVATE_KEY repository secret is not configured"
+            exit 1
+          fi
+          rm -rf dist
+          go tool mygo build \
+            -platform darwin/universal,windows/amd64,windows/arm64,linux/amd64,linux/arm64 \
+            -version "${{ steps.meta.outputs.version }}"
+
+      - name: Stage release assets and generate release notes
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          STAGE="dist/release"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+
+          # 1. Platform-explicit user installers
+          cp "dist/darwin-universal/kapok-${VERSION}.dmg" "$STAGE/Kapok-${VERSION}-macOS-Universal.dmg"
+          cp "dist/windows-amd64/kapok-setup-${VERSION}-amd64.exe" "$STAGE/Kapok-${VERSION}-Windows-x64-Setup.exe"
+          cp "dist/windows-arm64/kapok-setup-${VERSION}-arm64.exe" "$STAGE/Kapok-${VERSION}-Windows-arm64-Setup.exe"
+          cp "dist/linux-amd64/kapok_${VERSION}_amd64.deb" "$STAGE/Kapok-${VERSION}-Linux-x64.deb"
+          cp "dist/linux-arm64/kapok_${VERSION}_arm64.deb" "$STAGE/Kapok-${VERSION}-Linux-arm64.deb"
+          cp "dist/linux-amd64/kapok-${VERSION}-1.x86_64.rpm" "$STAGE/Kapok-${VERSION}-Linux-x64.rpm"
+          cp "dist/linux-arm64/kapok-${VERSION}-1.aarch64.rpm" "$STAGE/Kapok-${VERSION}-Linux-arm64.rpm"
+
+          # 2. Signed updater manifests, full archives, and binary delta patches
+          for p in darwin-universal windows-amd64 windows-arm64 linux-amd64 linux-arm64; do
+            cp "dist/$p/update-$p.json" "$STAGE/"
+            cp "dist/$p/kapok-${VERSION}-$p.tar.gz" "$STAGE/"
+            for d in dist/"$p"/*.delta; do
+              cp "$d" "$STAGE/"
+            done
+          done
+
+          # 3. Installer scripts and unified SHA256SUMS
+          cp "dist/darwin-universal/install.sh" "$STAGE/install.sh"
+          cp "dist/windows-amd64/install.ps1" "$STAGE/install.ps1"
+          (cd "$STAGE" && shasum -a 256 * > SHA256SUMS)
+
+          ls -lh "$STAGE"
+
+          # 4. Generate bilingual Release Notes with exact sizes & CHANGELOG excerpt
+          python3 - <<'PY'
+          import os, re, pathlib
+
+          tag = os.environ["TAG"]
+          ver = os.environ["VERSION"]
+          repo = os.environ["REPO"]
+          stage = pathlib.Path("dist/release")
+
+          def fmt_size(name: str) -> str:
+              n = (stage / name).stat().st_size
+              if n >= 1024 * 1024:
+                  return f"{n / (1024 * 1024):.1f} MB"
+              return f"{n / 1024:.0f} KB"
+
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+          rows = [
+              ("macOS", "Universal (Apple Silicon & Intel)", f"Kapok-{ver}-macOS-Universal.dmg"),
+              ("Windows", "x64 (`amd64` Installer)", f"Kapok-{ver}-Windows-x64-Setup.exe"),
+              ("Windows", "ARM64 (`arm64` Installer)", f"Kapok-{ver}-Windows-arm64-Setup.exe"),
+              ("Linux (Debian / Ubuntu)", "x64 (`amd64`)", f"Kapok-{ver}-Linux-x64.deb"),
+              ("Linux (Debian / Ubuntu)", "arm64 (`aarch64`)", f"Kapok-{ver}-Linux-arm64.deb"),
+              ("Linux (Fedora / RHEL)", "x64 (`x86_64`)", f"Kapok-{ver}-Linux-x64.rpm"),
+              ("Linux (Fedora / RHEL)", "arm64 (`aarch64`)", f"Kapok-{ver}-Linux-arm64.rpm"),
+          ]
+
+          changelog_section = ""
+          cl_path = pathlib.Path("CHANGELOG.md")
+          if cl_path.exists():
+              text = cl_path.read_text(encoding="utf-8")
+              m = re.search(rf"(?ms)^##\s+v?{re.escape(ver)}\b.*?\n(.*?)(?=^##\s+|\Z)", text)
+              if m:
+                  changelog_section = m.group(1).strip()
+
+          lines = [
+              f"**Kapok (木棉) {tag}** — clean, airy, cross-platform native GPU text & code editor (`CGO_ENABLED=0`).",
+              "",
+              "### Downloads / 下载",
+              "",
+              "| Platform / 平台 | Architecture / 架构 | Download / 下载链接 | Size |",
+              "| :--- | :--- | :--- | ---: |",
+          ]
+          for plat, arch, fname in rows:
+              lines.append(f"| **{plat}** | {arch} | **[{fname}]({base}/{fname})** | {fmt_size(fname)} |")
+
+          lines.extend([
+              "",
+              "**macOS / Linux 一键安装脚本（自动校验 Ed25519 签名）：**",
+              "```sh",
+              f"curl -fsSL https://github.com/{repo}/releases/latest/download/install.sh | sh",
+              "```",
+              "",
+              f"> **Note**: Existing users can update in-app via **Settings → Updates → Check for Updates** using signed binary delta patches. Lowercase `kapok-{ver}-*.tar.gz`, `*.delta`, and `update-*.json` files in Assets are signed manifests/archives used by the built-in updater. Checksums are listed in [SHA256SUMS]({base}/SHA256SUMS).",
+          ])
+
+          if changelog_section:
+              lines.extend(["", "---", "", changelog_section])
+
+          pathlib.Path("dist/release-notes.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXTRA_FLAGS=(--latest)
+          if [ "$PRERELEASE" = "true" ]; then
+            EXTRA_FLAGS=(--prerelease)
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/release/* --clobber
+            gh release edit "$TAG" --title "Kapok ${TAG}" --notes-file dist/release-notes.md "${EXTRA_FLAGS[@]}"
+          else
+            gh release create "$TAG" dist/release/* --title "Kapok ${TAG}" --notes-file dist/release-notes.md "${EXTRA_FLAGS[@]}"
+          fi
