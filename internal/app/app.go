@@ -1,9 +1,13 @@
 package app
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -34,6 +38,7 @@ type App struct {
 	Window              *mygo.Window
 	SettingsWindow      *mygo.Window
 	SettingsPath        string
+	SessionPath         string
 	Settings            core.Settings
 	UpdaterPluginActive bool
 	CheckReleaseFn      ReleaseCheckFunc
@@ -89,6 +94,13 @@ type App struct {
 	autoSaveMu       sync.Mutex
 	autoSaveTimers   map[string]*time.Timer
 
+	// Session persistence (open tabs, active tab, workspace folder, unsaved drafts).
+	SessionDelay    time.Duration
+	sessionMu       sync.Mutex
+	sessionTimer    *time.Timer
+	sessionActive   bool
+	lastSessionData []byte
+
 	// Software update state.
 	AutoCheckUpdates    *ui.Signal[bool]
 	AutoDownloadUpdates *ui.Signal[bool]
@@ -122,11 +134,13 @@ type App struct {
 
 // New creates a Kapok App using persisted settings at settingsPath (or default when empty).
 func New(settingsPath string) *App {
-	assets.RegisterBundledFonts()
 	if settingsPath == "" {
 		settingsPath = core.SettingsPath()
 	}
 	cfg := core.LoadSettings(settingsPath)
+	// Only register the user's configured bundled font (0 fonts when using System Default)
+	// so unused embedded TTF binaries are never copied into CoreText/CFData memory at startup.
+	assets.EnsureFontRegistered(cfg.FontFamily)
 
 	sysDark := false
 	sysLocale := detectInitialSystemLocale()
@@ -139,6 +153,7 @@ func New(settingsPath string) *App {
 
 	a := &App{
 		SettingsPath:        settingsPath,
+		SessionPath:         core.SessionPathForSettings(settingsPath),
 		Settings:            cfg,
 		AppearanceMode:      ui.NewSignal(cfg.AppearanceMode),
 		SystemDark:          ui.NewSignal(sysDark),
@@ -175,6 +190,7 @@ func New(settingsPath string) *App {
 		AutoSave:            ui.NewSignal(cfg.AutoSave),
 		AutoSaveDelay:       800 * time.Millisecond,
 		autoSaveTimers:      map[string]*time.Timer{},
+		SessionDelay:        400 * time.Millisecond,
 		AutoCheckUpdates:    ui.NewSignal(cfg.AutoCheckUpdates),
 		AutoDownloadUpdates: ui.NewSignal(cfg.AutoDownloadUpdates),
 		UpdateState:         ui.NewSignal("idle"),
@@ -204,9 +220,11 @@ func New(settingsPath string) *App {
 	})
 	a.syncPaletteLabels(resolvedLang)
 
-	welcome := NewWelcomeDocument(resolvedLang, initialPreset, cfg)
-	a.Docs.Set([]*Document{welcome})
-	a.ActiveID.Set(welcome.ID)
+	if !a.restoreSession(resolvedLang, initialPreset, cfg) {
+		welcome := NewWelcomeDocument(resolvedLang, initialPreset, cfg)
+		a.Docs.Set([]*Document{welcome})
+		a.ActiveID.Set(welcome.ID)
+	}
 	return a
 }
 
@@ -456,6 +474,7 @@ func (a *App) ResetToolbarButtons() {
 
 // SetFontFamily switches the active editor font family (empty string = system default monospace).
 func (a *App) SetFontFamily(family string) {
+	assets.EnsureFontRegistered(family)
 	a.FontFamily.Set(family)
 	a.SyncAllEditors()
 	label := family
@@ -533,6 +552,269 @@ func (a *App) PersistSettings() {
 	a.Settings = a.currentSettings()
 	if a.SettingsPath != "" {
 		_ = core.SaveSettings(a.SettingsPath, a.Settings)
+	}
+}
+
+// BuildSession snapshots open tabs, active tab, workspace folder, caret/scroll positions,
+// and unsaved drafts so restarts and macOS reboots resume cleanly.
+func (a *App) BuildSession() core.Session {
+	return ui.Untrack(func() core.Session {
+		docs := a.Docs.Peek()
+		activeID := a.ActiveID.Peek()
+		tabs := make([]core.SessionTab, 0, len(docs))
+		activeIdx := 0
+
+		for _, d := range docs {
+			path := d.Path.Peek()
+			modified := d.Buffer.Modified()
+
+			// Skip unmodified Welcome.md so the intro doc never lingers after the user opens real files.
+			if d.IsWelcome && !modified {
+				continue
+			}
+
+			scrollY := d.Primary.ScrollY()
+			if scrollY == 0 && d.pendingScrollY > 0 {
+				scrollY = d.pendingScrollY
+			}
+
+			if path != "" {
+				tab := core.SessionTab{
+					Path:     path,
+					Title:    d.Title.Peek(),
+					LangName: d.LangName.Peek(),
+					Encoding: d.Encoding.Peek(),
+					Caret:    d.Primary.Cursor(),
+					ScrollY:  scrollY,
+				}
+				if modified && d.Buffer.Len() <= core.MaxSessionDraftBytes {
+					tab.Dirty = true
+					tab.DraftContent = d.Buffer.String()
+				}
+				if d.ID == activeID {
+					activeIdx = len(tabs)
+				}
+				tabs = append(tabs, tab)
+				continue
+			}
+
+			// Preserve unsaved non-empty untitled tabs (e.g. across macOS reboot or crash).
+			if modified && d.Buffer.Len() > 0 && d.Buffer.Len() <= core.MaxSessionDraftBytes {
+				tab := core.SessionTab{
+					Title:        d.Title.Peek(),
+					LangName:     d.LangName.Peek(),
+					Encoding:     d.Encoding.Peek(),
+					Caret:        d.Primary.Cursor(),
+					ScrollY:      scrollY,
+					Dirty:        true,
+					DraftContent: d.Buffer.String(),
+					IsUntitled:   true,
+				}
+				if d.ID == activeID {
+					activeIdx = len(tabs)
+				}
+				tabs = append(tabs, tab)
+			}
+		}
+
+		var folderPath string
+		if root := a.FolderRoot.Peek(); root != nil {
+			folderPath = root.Path
+		}
+
+		return core.Session{
+			Version:     1,
+			Tabs:        tabs,
+			ActiveIndex: activeIdx,
+			FolderPath:  folderPath,
+		}
+	})
+}
+
+// CancelPendingSessionSave cancels any queued debounced session write.
+func (a *App) CancelPendingSessionSave() {
+	a.sessionMu.Lock()
+	if a.sessionTimer != nil {
+		a.sessionTimer.Stop()
+		a.sessionTimer = nil
+	}
+	a.sessionMu.Unlock()
+}
+
+// PersistSession immediately and atomically writes the current session to disk.
+func (a *App) PersistSession() {
+	a.CancelPendingSessionSave()
+	if a.SessionPath == "" {
+		return
+	}
+	sess := a.BuildSession()
+	if !a.sessionActive && len(sess.Tabs) == 0 && sess.FolderPath == "" {
+		return
+	}
+	a.sessionActive = true
+	encoded, err := json.Marshal(sess)
+	if err == nil && len(a.lastSessionData) > 0 && bytes.Equal(encoded, a.lastSessionData) {
+		return
+	}
+	if err := core.SaveSession(a.SessionPath, sess); err == nil && len(encoded) > 0 {
+		a.lastSessionData = encoded
+	}
+}
+
+// SchedulePersistSession debounces a session save during typing or scrolling so drafts
+// and cursor/scroll state stay fresh without excessive disk writes.
+func (a *App) SchedulePersistSession() {
+	if a.SessionPath == "" {
+		return
+	}
+	delay := a.SessionDelay
+	if delay <= 0 {
+		delay = 400 * time.Millisecond
+	}
+	a.sessionMu.Lock()
+	if a.sessionTimer != nil {
+		a.sessionTimer.Stop()
+	}
+	a.sessionTimer = time.AfterFunc(delay, func() {
+		run := func() {
+			a.PersistSession()
+		}
+		if a.Window != nil {
+			a.Window.Update(run)
+		} else if a.postUI != nil {
+			a.postUI(run)
+		} else {
+			run()
+		}
+	})
+	a.sessionMu.Unlock()
+}
+
+// restoreSession loads session.json (if present) and restores open tabs, active tab,
+// unsaved drafts, caret/scroll state, and workspace folder. Returns false on a brand-new
+// install with no saved session so Welcome.md is shown once.
+func (a *App) restoreSession(lang i18n.Lang, preset *theme.Preset, cfg core.Settings) bool {
+	sess, ok := core.LoadSession(a.SessionPath)
+	if !ok {
+		return false
+	}
+	a.sessionActive = true
+
+	if sess.FolderPath != "" {
+		if info, err := os.Stat(sess.FolderPath); err == nil && info.IsDir() {
+			if node, err := core.ScanFolder(sess.FolderPath, 4); err == nil {
+				a.FolderRoot.Set(node)
+			}
+		}
+	}
+
+	seenPaths := make(map[string]bool, len(sess.Tabs))
+	restored := make([]*Document, 0, len(sess.Tabs))
+	activeRestored := -1
+
+	for i, tab := range sess.Tabs {
+		var doc *Document
+		if tab.Path != "" {
+			abs, err := filepath.Abs(tab.Path)
+			if err != nil {
+				abs = tab.Path
+			}
+			if seenPaths[abs] {
+				continue
+			}
+			d, err := OpenFileDocument(abs, preset, cfg)
+			if err != nil {
+				// File was moved, deleted, or on an unmounted volume; skip cleanly.
+				continue
+			}
+			seenPaths[abs] = true
+			if tab.Encoding != "" && tab.Encoding != d.Encoding.Peek() {
+				if tab.Dirty {
+					d.Encoding.Set(tab.Encoding)
+				} else {
+					_ = d.ReopenWithEncoding(tab.Encoding)
+				}
+			}
+			if tab.LangName != "" && tab.LangName != d.LangName.Peek() {
+				d.SetLanguage(tab.LangName)
+			}
+			if tab.Dirty && tab.DraftContent != d.Buffer.String() {
+				d.Buffer.Edit(editor.Edit{Start: 0, End: d.Buffer.Len(), Text: tab.DraftContent})
+				d.lastAutoSpaceVer = d.Buffer.Version()
+				d.lastAutoSpaceLen = d.Buffer.Len()
+			}
+			doc = d
+		} else if tab.IsUntitled && tab.DraftContent != "" {
+			a.untitledN++
+			d := NewUntitledDocument(a.untitledN, i18n.For(lang).Untitled, preset, cfg)
+			if tab.Title != "" {
+				d.Title.Set(tab.Title)
+			}
+			d.Buffer.Edit(editor.Edit{Start: 0, End: 0, Text: tab.DraftContent})
+			d.lastAutoSpaceVer = d.Buffer.Version()
+			d.lastAutoSpaceLen = d.Buffer.Len()
+			if tab.LangName != "" && tab.LangName != "Plain Text" {
+				d.SetLanguage(tab.LangName)
+			}
+			if tab.Encoding != "" {
+				d.Encoding.Set(tab.Encoding)
+			}
+			doc = d
+		}
+		if doc == nil {
+			continue
+		}
+		if tab.Caret > 0 {
+			c := min(tab.Caret, doc.Buffer.Len())
+			doc.Primary.Select(c, c)
+		}
+		if tab.ScrollY > 0 {
+			doc.pendingScrollY = tab.ScrollY
+		}
+		if i == sess.ActiveIndex {
+			activeRestored = len(restored)
+		}
+		restored = append(restored, doc)
+	}
+
+	if len(restored) == 0 {
+		a.untitledN++
+		fresh := NewUntitledDocument(a.untitledN, i18n.For(lang).Untitled, preset, cfg)
+		a.Docs.Set([]*Document{fresh})
+		a.ActiveID.Set(fresh.ID)
+		return true
+	}
+
+	if activeRestored < 0 {
+		activeRestored = min(sess.ActiveIndex, len(restored)-1)
+	}
+	a.Docs.Set(restored)
+	a.ActiveID.Set(restored[activeRestored].ID)
+	return true
+}
+
+// LoadGitBases kicks off background Git HEAD diff loading for all open disk-backed tabs
+// once the native window is ready.
+func (a *App) LoadGitBases() {
+	if a.Window == nil {
+		return
+	}
+	for _, d := range a.Docs.Peek() {
+		d.LoadGitBaseAsync(a.Window)
+	}
+}
+
+// ActivateDoc switches the active tab to id and persists the active tab index.
+func (a *App) ActivateDoc(id string) {
+	if id == "" || a.ActiveID.Peek() == id {
+		return
+	}
+	if a.FindDoc(id) == nil {
+		return
+	}
+	a.ActiveID.Set(id)
+	if a.sessionActive {
+		a.PersistSession()
 	}
 }
 
@@ -721,6 +1003,8 @@ func (a *App) OpenFilePath(path string) {
 	for _, d := range a.Docs.Peek() {
 		if d.Path.Peek() == abs {
 			a.ActiveID.Set(d.ID)
+			a.sessionActive = true
+			a.PersistSession()
 			return
 		}
 	}
@@ -730,15 +1014,17 @@ func (a *App) OpenFilePath(path string) {
 		return
 	}
 	docs := slices.Clone(a.Docs.Peek())
-	if len(docs) == 1 && docs[0].IsWelcome && !docs[0].Buffer.Modified() {
+	if len(docs) == 1 && !docs[0].Buffer.Modified() && (docs[0].IsWelcome || (docs[0].Path.Peek() == "" && docs[0].Buffer.Len() == 0)) {
 		docs = []*Document{doc}
 	} else {
 		docs = append(docs, doc)
 	}
 	a.Docs.Set(docs)
 	a.ActiveID.Set(doc.ID)
+	a.sessionActive = true
 	a.Settings.AddRecentFile(abs)
 	a.PersistSettings()
+	a.PersistSession()
 	doc.LoadGitBaseAsync(a.Window)
 	a.toast(fmt.Sprintf(tr.ToastOpenedFmt, doc.Title.Peek(), core.LookupEncoding(doc.Encoding.Peek()).Name))
 }
@@ -754,6 +1040,8 @@ func (a *App) OpenFolderPath(dir string) {
 	a.FolderRoot.Set(node)
 	a.ShowSidebar.Set(true)
 	a.SidebarTab.Set(0)
+	a.sessionActive = true
+	a.PersistSession()
 	a.toast(fmt.Sprintf(tr.ToastFolderLoadedFmt, node.Name))
 }
 
@@ -902,11 +1190,18 @@ func (a *App) AutoSaveDoc(doc *Document) bool {
 	if path == "" || !doc.Buffer.Modified() || doc.Primary.Composing() {
 		return false
 	}
-	if len(core.FindIncompatibleChars(doc.Buffer.String(), doc.Encoding.Peek(), 1)) > 0 {
-		return false
+	if enc := doc.Encoding.Peek(); !core.IsUnicodeEncoding(enc) {
+		if len(core.FindIncompatibleChars(doc.Buffer.String(), enc, 1)) > 0 {
+			return false
+		}
 	}
 	a.CancelAutoSave(doc.ID)
-	return doc.Save(path, false) == nil
+	if doc.Save(path, false) == nil {
+		a.sessionActive = true
+		a.PersistSession()
+		return true
+	}
+	return false
 }
 
 // AutoSaveAllDirty flushes auto-save across every modified disk-backed tab.
@@ -933,11 +1228,13 @@ func (a *App) OnAutoSaveChanged() {
 func (a *App) saveDocTo(doc *Document, path string) bool {
 	a.CancelAutoSave(doc.ID)
 	tr := a.TPeek()
-	issues := core.FindIncompatibleChars(doc.Buffer.String(), doc.Encoding.Peek(), 10)
-	if len(issues) > 0 {
-		a.ShowInspector.Set(true)
-		a.toast(fmt.Sprintf(tr.ToastIncompatSaveFmt, len(issues), core.LookupEncoding(doc.Encoding.Peek()).Name))
-		return false
+	if enc := doc.Encoding.Peek(); !core.IsUnicodeEncoding(enc) {
+		issues := core.FindIncompatibleChars(doc.Buffer.String(), enc, 10)
+		if len(issues) > 0 {
+			a.ShowInspector.Set(true)
+			a.toast(fmt.Sprintf(tr.ToastIncompatSaveFmt, len(issues), core.LookupEncoding(enc).Name))
+			return false
+		}
 	}
 	if err := doc.Save(path, false); err != nil {
 		a.toast(tr.ToastSaveFailed + err.Error())
@@ -945,6 +1242,8 @@ func (a *App) saveDocTo(doc *Document, path string) bool {
 	}
 	a.Settings.AddRecentFile(doc.Path.Peek())
 	a.PersistSettings()
+	a.sessionActive = true
+	a.PersistSession()
 	a.toast(fmt.Sprintf(tr.ToastSavedFmt, doc.Title.Peek()))
 	return true
 }
@@ -1041,6 +1340,11 @@ func (a *App) ForceCloseDoc(id string) {
 	if idx < 0 {
 		return
 	}
+	closed := docs[idx]
+	largeClosed := closed != nil && closed.Buffer != nil && closed.Buffer.Len() >= 256*1024
+	if closed != nil {
+		closed.Release()
+	}
 	docs = append(docs[:idx], docs[idx+1:]...)
 	if len(docs) == 0 {
 		a.untitledN++
@@ -1048,6 +1352,11 @@ func (a *App) ForceCloseDoc(id string) {
 		docs = []*Document{fresh}
 		a.Docs.Set(docs)
 		a.ActiveID.Set(fresh.ID)
+		a.sessionActive = true
+		a.PersistSession()
+		if largeClosed {
+			go releaseLargeDocMemory()
+		}
 		return
 	}
 	a.Docs.Set(docs)
@@ -1055,6 +1364,16 @@ func (a *App) ForceCloseDoc(id string) {
 		nextIdx := min(idx, len(docs)-1)
 		a.ActiveID.Set(docs[nextIdx].ID)
 	}
+	a.sessionActive = true
+	a.PersistSession()
+	if largeClosed {
+		go releaseLargeDocMemory()
+	}
+}
+
+func releaseLargeDocMemory() {
+	runtime.GC()
+	debug.FreeOSMemory()
 }
 
 // CloseActive closes the currently active tab.
@@ -1076,7 +1395,7 @@ func (a *App) SwitchTabDelta(delta int) {
 		idx = 0
 	}
 	next := (idx + delta + len(docs)) % len(docs)
-	a.ActiveID.Set(docs[next].ID)
+	a.ActivateDoc(docs[next].ID)
 }
 
 // HasUnsavedDocs reports whether any open document has unsaved edits.
@@ -1110,7 +1429,10 @@ func (a *App) ConvertActiveEncoding(enc core.EncodingID) {
 	}
 	tr := a.TPeek()
 	doc.Encoding.Set(enc)
-	issues := core.FindIncompatibleChars(doc.Buffer.String(), enc, 20)
+	var issues []core.IncompatibleChar
+	if !core.IsUnicodeEncoding(enc) {
+		issues = core.FindIncompatibleChars(doc.Buffer.String(), enc, 20)
+	}
 	if len(issues) > 0 {
 		a.ShowInspector.Set(true)
 		a.toast(fmt.Sprintf(tr.ToastEncIncompatFmt, core.LookupEncoding(enc).Name, len(issues)))
@@ -1154,7 +1476,9 @@ func (a *App) ApplyTransform(label string, fn func(string) (string, error)) {
 		doc.lastAutoSpaceLen = doc.Buffer.Len()
 		doc.Primary.Select(start, start+len(out))
 		doc.Primary.Refresh()
-		doc.Secondary.Refresh()
+		if doc.Secondary != nil {
+			doc.Secondary.Refresh()
+		}
 		a.toast(fmt.Sprintf(tr.ToastSelectionFmt, label))
 		return
 	}

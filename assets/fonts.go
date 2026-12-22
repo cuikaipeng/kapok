@@ -105,14 +105,44 @@ func BundledFonts() []BundledFont {
 	return out
 }
 
-var registerFontsOnce sync.Once
+var (
+	fontsMu         sync.Mutex
+	registeredFonts = map[string]bool{}
+)
 
-// RegisterBundledFonts registers all embedded open-source fonts with MyGo's text engine once.
-func RegisterBundledFonts() {
-	registerFontsOnce.Do(func() {
-		for _, f := range bundledFonts {
+// EnsureFontRegistered lazily registers a single bundled open-source font family
+// on demand, avoiding copying unused TTF binaries into CoreText/CFData memory at startup.
+// Passing "" (System Default) or an OS-installed font name is a zero-cost no-op.
+func EnsureFontRegistered(family string) {
+	if family == "" {
+		return
+	}
+	fontsMu.Lock()
+	defer fontsMu.Unlock()
+	if registeredFonts[family] {
+		return
+	}
+	for _, f := range bundledFonts {
+		if f.Family == family {
 			_ = ui.RegisterFont(f.Regular, f.Family)
 			_ = ui.RegisterFont(f.Bold, f.Family)
+			registeredFonts[family] = true
+			return
 		}
-	})
+	}
+}
+
+// RegisterBundledFonts registers any not-yet-registered embedded open-source fonts
+// (called lazily when opening the Settings font picker so every preview renders its true face).
+func RegisterBundledFonts() {
+	fontsMu.Lock()
+	defer fontsMu.Unlock()
+	for _, f := range bundledFonts {
+		if registeredFonts[f.Family] {
+			continue
+		}
+		_ = ui.RegisterFont(f.Regular, f.Family)
+		_ = ui.RegisterFont(f.Bold, f.Family)
+		registeredFonts[f.Family] = true
+	}
 }

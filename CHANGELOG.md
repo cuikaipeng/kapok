@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.1
+
+Session restoration across restarts & OS reboots, plus major cross-platform memory optimizations.
+
+### Highlights
+- **Session Restoration Across Restarts & Reboots**: Kapok now atomically persists open tabs, tab order, active tab, caret & scroll positions, workspace folder, and unsaved drafts (`session.json`), restoring your exact working state on relaunch or macOS reboot instead of reverting to `Welcome.md`.
+- **Clean OS Session-End Handling**: Hooks `OnBeforeQuit` (`SessionEnding`) and `OnQuit` across macOS, Windows, and Linux to flush Auto-Save and session snapshots synchronously without blocking reboot/logout.
+- **Cross-Platform Memory Optimizations (macOS, Windows, Linux)**:
+  - **Lazy Bundled Font Registration**: Only registers the active bundled font on startup (0 bundled fonts when using System Default), cutting unused CoreText/DirectWrite font buffer copies.
+  - **Zero Duplicate Document Copies**: Removed persistent `DiskRaw` byte copies and made `DiffBase`, Split-pane `Secondary`, and `DiffState` lazily allocated on first use; switched UTF-8 / UTF-8-BOM saving to 64 KB buffered streaming (`Buffer.WriteTo`).
+  - **Zero-Copy Streaming Stats & O(1) Unicode Inspect**: Implemented `io.StringWriter` streaming `core.StatsWriter` with version caching (66 B/op on a 10 MB file), 4-byte sliced Unicode inspection, Unicode encoding fast-paths, and paused reactive work when the Inspector or Outline pane is collapsed.
+  - **Desktop GC & Background Page Trim**: Tuned `GOGC=50` by default and returns idle heap pages to the OS (`debug.FreeOSMemory`) after 5 seconds in the background (macOS `OnDidResignActive` + Windows/Linux `OnBlur`/`OnFocus`) and when closing large files.
+
 ## 0.1.0
 
 Initial public release of **Kapok (木棉)** — a clean, airy, cross-platform plain-text & code editor built with Go and native GPU UI (`CGO_ENABLED=0`).

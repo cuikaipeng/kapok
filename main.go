@@ -4,6 +4,9 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime/debug"
+	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
@@ -16,6 +19,11 @@ import (
 )
 
 func main() {
+	// Favor a lean desktop memory footprint over server-style 2x heap growth.
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(50)
+	}
+
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
@@ -65,6 +73,52 @@ func main() {
 			kapok.OpenPaths([]string{path})
 		}
 	})
+
+	// Flush auto-save and persist open session synchronously on app quit and OS session end
+	// (macOS reboot/logout/shutdown, Windows WM_ENDSESSION, Linux SIGTERM).
+	var sessionEnding bool
+	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		if e.SessionEnding {
+			sessionEnding = true
+		}
+		if kapok.AutoSave.Peek() {
+			kapok.AutoSaveAllDirty()
+		}
+		kapok.PersistSession()
+	})
+	mygo.App.OnQuitCanceled(func() {
+		sessionEnding = false
+	})
+	mygo.App.OnQuit(func() {
+		kapok.PersistSession()
+	})
+
+	// When Kapok sits inactive in the background, gently return idle Go heap pages to the OS
+	// (OnDidResignActive covers macOS; main window OnBlur/OnFocus covers Windows & Linux too).
+	var (
+		bgTrimMu    sync.Mutex
+		bgTrimTimer *time.Timer
+	)
+	scheduleBgTrim := func() {
+		bgTrimMu.Lock()
+		if bgTrimTimer != nil {
+			bgTrimTimer.Stop()
+		}
+		bgTrimTimer = time.AfterFunc(5*time.Second, func() {
+			debug.FreeOSMemory()
+		})
+		bgTrimMu.Unlock()
+	}
+	cancelBgTrim := func() {
+		bgTrimMu.Lock()
+		if bgTrimTimer != nil {
+			bgTrimTimer.Stop()
+			bgTrimTimer = nil
+		}
+		bgTrimMu.Unlock()
+	}
+	mygo.App.OnDidResignActive(scheduleBgTrim)
+	mygo.App.OnDidBecomeActive(cancelBgTrim)
 
 	mygo.App.WhenReady(func() {
 		// 1. Sync locale preference (defaults to OS language).
@@ -121,17 +175,21 @@ func main() {
 		})
 		_ = win.SetIcon(assets.IconPNG)
 		kapok.Window = win
+		kapok.LoadGitBases()
+		win.OnBlur(scheduleBgTrim)
+		win.OnFocus(cancelBgTrim)
 
 		// 4. Sync updater settings and kick off quiet background auto-check.
 		kapok.SyncUpdaterPreferences()
 		kapok.StartAutoUpdateCheck()
 
-		// 5. Flush auto-save on disk-backed files, then prompt if any remaining tab has unsaved edits.
+		// 5. Flush auto-save & session state on close; prompt for unsaved edits unless OS is ending the session.
 		win.OnClose(func(e *mygo.CloseEvent) {
 			if kapok.AutoSave.Peek() {
 				kapok.AutoSaveAllDirty()
 			}
-			if !kapok.HasUnsavedDocs() {
+			kapok.PersistSession()
+			if sessionEnding || !kapok.HasUnsavedDocs() {
 				return
 			}
 			e.PreventDefault()
@@ -153,6 +211,7 @@ func main() {
 						for _, d := range kapok.Docs.Peek() {
 							d.Buffer.MarkSaved()
 						}
+						kapok.PersistSession()
 						win.Close()
 					})
 				}

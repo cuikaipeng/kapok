@@ -1,6 +1,8 @@
 package core
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -75,6 +77,34 @@ func TestStatsAndUnicodeInspector(t *testing.T) {
 	}
 }
 
+func TestStatsWriterChunked(t *testing.T) {
+	sample := "Hello 木棉 🚀\nworld 123\r\n日本語とEnglish混合\t  end"
+	want := ComputeStats(sample)
+	raw := []byte(sample)
+	for _, chunk := range []int{1, 2, 3, 5, 7, 13} {
+		var sw, swStr StatsWriter
+		for i := 0; i < len(raw); i += chunk {
+			end := min(i+chunk, len(raw))
+			if _, err := sw.Write(raw[i:end]); err != nil {
+				t.Fatalf("chunk=%d write error: %v", chunk, err)
+			}
+			if _, err := swStr.WriteString(sample[i:end]); err != nil {
+				t.Fatalf("chunk=%d writeString error: %v", chunk, err)
+			}
+		}
+		if got := sw.Stats(); got != want {
+			t.Fatalf("chunk=%d StatsWriter.Write=%+v, want %+v", chunk, got, want)
+		}
+		if got := swStr.Stats(); got != want {
+			t.Fatalf("chunk=%d StatsWriter.WriteString=%+v, want %+v", chunk, got, want)
+		}
+	}
+	var empty StatsWriter
+	if got := empty.Stats(); got != (DocumentStats{Lines: 1}) {
+		t.Fatalf("empty StatsWriter=%+v, want Lines=1", got)
+	}
+}
+
 func TestOutlineExtraction(t *testing.T) {
 	md := "# Title\n\n```go\n# not heading\n```\n\n## Section A\n### Sub B\n"
 	items := ExtractOutline("Markdown", md)
@@ -135,5 +165,75 @@ func TestTransforms(t *testing.T) {
 	pretty, err := PrettyJSON(`{"a":1,"b":[2,3]}`)
 	if err != nil || !strings.Contains(pretty, "\n  \"a\": 1") {
 		t.Fatalf("PrettyJSON = %q, err=%v", pretty, err)
+	}
+}
+
+func TestSessionAtomicRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	sessPath := SessionPathForSettings(filepath.Join(dir, "settings.json"))
+
+	// Missing session file reports ok=false.
+	if _, ok := LoadSession(sessPath); ok {
+		t.Fatalf("expected missing session file to return ok=false")
+	}
+
+	// Corrupt JSON reports ok=false without crashing.
+	if err := os.WriteFile(sessPath, []byte("{bad-json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := LoadSession(sessPath); ok {
+		t.Fatalf("expected corrupt session file to return ok=false")
+	}
+
+	want := Session{
+		Version:     1,
+		ActiveIndex: 1,
+		FolderPath:  filepath.Join(dir, "workspace"),
+		Tabs: []SessionTab{
+			{
+				Path:     filepath.Join(dir, "notes.txt"),
+				Title:    "notes.txt",
+				LangName: "Plain Text",
+				Encoding: EncUTF8,
+				Caret:    42,
+				ScrollY:  210.5,
+			},
+			{
+				Title:        "未命名",
+				LangName:     "Markdown",
+				Encoding:     EncUTF8,
+				Caret:        12,
+				Dirty:        true,
+				DraftContent: "# 临时想法\n测试内容",
+				IsUntitled:   true,
+			},
+		},
+	}
+	if err := SaveSession(sessPath, want); err != nil {
+		t.Fatalf("SaveSession error: %v", err)
+	}
+	got, ok := LoadSession(sessPath)
+	if !ok {
+		t.Fatalf("LoadSession returned ok=false after SaveSession")
+	}
+	if got.ActiveIndex != want.ActiveIndex || got.FolderPath != want.FolderPath || len(got.Tabs) != len(want.Tabs) {
+		t.Fatalf("loaded session mismatch:\n got=%+v\nwant=%+v", got, want)
+	}
+	if got.Tabs[0].Path != want.Tabs[0].Path || got.Tabs[0].Caret != 42 || got.Tabs[0].ScrollY != 210.5 {
+		t.Fatalf("tab[0] mismatch: %+v", got.Tabs[0])
+	}
+	if !got.Tabs[1].IsUntitled || !got.Tabs[1].Dirty || got.Tabs[1].DraftContent != want.Tabs[1].DraftContent {
+		t.Fatalf("tab[1] mismatch: %+v", got.Tabs[1])
+	}
+
+	// Verify no temporary atomic-write files are left behind.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".session-") {
+			t.Fatalf("leftover temp session file found: %s", e.Name())
+		}
 	}
 }

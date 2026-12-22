@@ -14,7 +14,7 @@ import (
 
 const (
 	// AppVersion is Kapok's semantic version (aligned with mygo.json).
-	AppVersion = "0.1.0"
+	AppVersion = "0.1.1"
 	// GitHubRepo is the upstream repository checked for new releases.
 	GitHubRepo = "cuikaipeng/kapok"
 )
@@ -81,6 +81,8 @@ func (a *App) runReleaseCheck(manual bool) {
 	apply := func(fn func()) {
 		if a.Window != nil {
 			a.Window.Update(fn)
+		} else if a.postUI != nil {
+			a.postUI(fn)
 		} else {
 			fn()
 		}

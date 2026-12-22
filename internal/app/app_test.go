@@ -441,6 +441,7 @@ func TestKapokNativeUIWorkflow(t *testing.T) {
 		t.Fatal("update check did not finish")
 	}
 	for range 20 {
+		tt.Frame()
 		if a.UpdateState.Peek() == "available" {
 			break
 		}
@@ -700,4 +701,272 @@ func savePNG(t *testing.T, path string, img *image.RGBA) {
 	if err := png.Encode(f, img); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestSessionRestoreAcrossRestarts(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "settings.json")
+	sessPath := core.SessionPathForSettings(cfgPath)
+
+	wsDir := filepath.Join(tmp, "project")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var longTxt strings.Builder
+	for i := 1; i <= 80; i++ {
+		longTxt.WriteString("Line ")
+		longTxt.WriteString(strings.Repeat("notes ", 5))
+		longTxt.WriteByte('\n')
+	}
+	notesPath := filepath.Join(wsDir, "notes.txt")
+	if err := os.WriteFile(notesPath, []byte(longTxt.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	goPath := filepath.Join(wsDir, "hello.go")
+	if err := os.WriteFile(goPath, []byte("package main\n\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Fresh first launch shows Welcome.md and does NOT create session.json if untouched.
+	a1 := New(cfgPath)
+	a1.SessionDelay = 30 * time.Millisecond
+	tt1 := ui.NewTester(a1.View, 1180, 760)
+	if !tt1.HasText("Welcome.md") {
+		t.Fatalf("fresh install should open Welcome.md")
+	}
+	a1.PersistSession()
+	if _, err := os.Stat(sessPath); !os.IsNotExist(err) {
+		t.Fatalf("untouched Welcome.md session should not write session.json, stat err=%v", err)
+	}
+
+	// 2. Open notes.txt, hello.go, workspace folder, and create an unsaved untitled draft.
+	a1.AutoSave.Set(false)
+	a1.OpenFilePath(notesPath)
+	a1.OpenFilePath(goPath)
+	a1.OpenFolderPath(wsDir)
+	draft := a1.NewDocument()
+	tt1.Frame()
+	draft.ReplaceAllText("待办事项\n买咖啡")
+	tt1.Frame()
+
+	// Switch back to notes.txt, add an unsaved edit, move caret, and scroll down.
+	notesDoc := a1.Docs.Peek()[0]
+	a1.ActivateDoc(notesDoc.ID)
+	tt1.Frame()
+	notesDoc.ReplaceAllText(notesDoc.Buffer.String() + "unsaved reboot edit\n")
+	notesDoc.Primary.Select(48, 48)
+	tt1.Frame()
+	tt1.Scroll(ui.Point{X: 600, Y: 400}, 0, 360)
+	tt1.Frame()
+	savedScrollY := notesDoc.Primary.ScrollY()
+	if savedScrollY < 200 {
+		t.Fatalf("expected notes.txt to scroll before simulated reboot, got ScrollY=%.1f", savedScrollY)
+	}
+
+	// Simulate macOS reboot (synchronous OnBeforeQuit PersistSession).
+	a1.PersistSession()
+
+	// 3. Relaunch #1: must restore notes.txt (active + unsaved edit + caret + scroll), hello.go,
+	// untitled draft, and workspace folder — and must NOT show Welcome.md!
+	a2 := New(cfgPath)
+	a2.SessionDelay = 30 * time.Millisecond
+	tt2 := ui.NewTester(a2.View, 1180, 760)
+	tt2.Frame()
+	tt2.Frame()
+
+	if tt2.HasText("Welcome.md") {
+		t.Fatalf("relaunch after reboot must NOT show Welcome.md, texts=%q", tt2.Texts())
+	}
+	docs2 := a2.Docs.Peek()
+	if len(docs2) != 3 {
+		t.Fatalf("expected 3 restored tabs (notes.txt, hello.go, untitled draft), got %d", len(docs2))
+	}
+	if docs2[0].Path.Peek() != notesPath || docs2[1].Path.Peek() != goPath || docs2[2].Path.Peek() != "" {
+		t.Fatalf("restored tab order/paths mismatch: [%q, %q, %q]", docs2[0].Path.Peek(), docs2[1].Path.Peek(), docs2[2].Path.Peek())
+	}
+	if a2.CurrentPeek().ID != docs2[0].ID {
+		t.Fatalf("expected notes.txt to be active tab on relaunch, got %q", a2.CurrentPeek().Title.Peek())
+	}
+	if !docs2[0].Buffer.Modified() || !strings.Contains(docs2[0].Buffer.String(), "unsaved reboot edit") {
+		t.Fatalf("expected unsaved edit in notes.txt to survive reboot")
+	}
+	if docs2[0].Primary.Cursor() != 48 {
+		t.Fatalf("expected restored caret at 48, got %d", docs2[0].Primary.Cursor())
+	}
+	if gotY := docs2[0].Primary.ScrollY(); gotY < savedScrollY-20 || gotY > savedScrollY+20 {
+		t.Fatalf("expected restored ScrollY near %.1f, got %.1f", savedScrollY, gotY)
+	}
+	if !docs2[2].Buffer.Modified() || docs2[2].Buffer.String() != "待办事项\n买咖啡" {
+		t.Fatalf("expected untitled draft to survive reboot, modified=%v content=%q", docs2[2].Buffer.Modified(), docs2[2].Buffer.String())
+	}
+	if a2.FolderRoot.Peek() == nil || a2.FolderRoot.Peek().Path != wsDir {
+		t.Fatalf("expected workspace folder %q restored, got %+v", wsDir, a2.FolderRoot.Peek())
+	}
+
+	// 4. Flush AutoSave on notes.txt, delete hello.go from disk, and relaunch #2:
+	// missing file is skipped cleanly without crashing or regressing to Welcome.md.
+	a2.AutoSave.Set(true)
+	a2.AutoSaveAllDirty()
+	a2.PersistSession()
+	if err := os.Remove(goPath); err != nil {
+		t.Fatal(err)
+	}
+
+	a3 := New(cfgPath)
+	tt3 := ui.NewTester(a3.View, 1180, 760)
+	if tt3.HasText("Welcome.md") {
+		t.Fatalf("relaunch with one deleted file must not revert to Welcome.md")
+	}
+	docs3 := a3.Docs.Peek()
+	if len(docs3) != 2 || docs3[0].Path.Peek() != notesPath || docs3[1].Buffer.String() != "待办事项\n买咖啡" {
+		t.Fatalf("unexpected tabs after deleted file: count=%d", len(docs3))
+	}
+	if docs3[0].Buffer.Modified() {
+		t.Fatalf("auto-saved notes.txt should reopen clean from disk")
+	}
+
+	// 5. Close all open tabs -> relaunch #3 gives a clean Untitled tab (never Welcome.md),
+	// and opening a new file replaces that untouched empty Untitled tab cleanly.
+	a3.ForceCloseDoc(docs3[1].ID)
+	a3.ForceCloseDoc(docs3[0].ID)
+	a3.PersistSession()
+
+	a4 := New(cfgPath)
+	tt4 := ui.NewTester(a4.View, 1180, 760)
+	if tt4.HasText("Welcome.md") {
+		t.Fatalf("returning user with closed tabs should get Untitled, not Welcome.md")
+	}
+	if len(a4.Docs.Peek()) != 1 || a4.Docs.Peek()[0].Path.Peek() != "" || a4.Docs.Peek()[0].Buffer.Len() != 0 {
+		t.Fatalf("expected single clean Untitled tab")
+	}
+	freshPath := filepath.Join(wsDir, "fresh.txt")
+	if err := os.WriteFile(freshPath, []byte("hello fresh"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a4.OpenFilePath(freshPath)
+	if len(a4.Docs.Peek()) != 1 || a4.Docs.Peek()[0].Path.Peek() != freshPath {
+		t.Fatalf("opening a file should replace a single untouched empty Untitled tab, got %d tabs", len(a4.Docs.Peek()))
+	}
+}
+
+func TestMemoryLazyAllocationsAndStreaming(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "settings.json")
+	txtPath := filepath.Join(tmp, "big.txt")
+	content := "第一行 Hello 木棉 🚀\nSecond line with words\n"
+	if err := os.WriteFile(txtPath, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := New(cfgPath)
+	tt := ui.NewTester(a.View, 1180, 760)
+	a.OpenFilePath(txtPath)
+	tt.Frame()
+
+	doc := a.CurrentPeek()
+	if doc.DiffBase != nil || doc.Secondary != nil || doc.Diff != nil {
+		t.Fatalf("expected lazy DiffBase/Secondary/Diff to stay nil until requested, got diffBase=%v sec=%v diff=%v",
+			doc.DiffBase != nil, doc.Secondary != nil, doc.Diff != nil)
+	}
+
+	// Streaming stats matches ComputeStats and updates after edits.
+	if got, want := doc.Stats(), core.ComputeStats(content); got != want {
+		t.Fatalf("doc.Stats()=%+v, want %+v", got, want)
+	}
+
+	// O(1) slice-based Unicode inspection matches full-string InspectAtOffset at start, CJK, emoji, and EOF.
+	for _, off := range []int{0, strings.Index(content, "木"), strings.Index(content, "🚀"), len(content)} {
+		gotInfo, gotOK := inspectBufferAtOffset(doc.Buffer, off)
+		wantInfo, wantOK := core.InspectAtOffset(content, off)
+		if gotOK != wantOK || gotInfo != wantInfo {
+			t.Fatalf("inspectBufferAtOffset(%d)=(%+v,%v), want (%+v,%v)", off, gotInfo, gotOK, wantInfo, wantOK)
+		}
+	}
+
+	// Streaming UTF-8 and UTF-8-BOM saves write exact bytes without DiskRaw.
+	doc.ReplaceAllText(content + "Added line\n")
+	if err := doc.Save(txtPath, false); err != nil {
+		t.Fatalf("UTF-8 streaming save failed: %v", err)
+	}
+	disk, err := os.ReadFile(txtPath)
+	if err != nil || string(disk) != content+"Added line\n" {
+		t.Fatalf("UTF-8 disk mismatch: err=%v got=%q", err, string(disk))
+	}
+	doc.Encoding.Set(core.EncUTF8BOM)
+	if err := doc.Save(txtPath, false); err != nil {
+		t.Fatalf("UTF-8-BOM streaming save failed: %v", err)
+	}
+	diskBOM, err := os.ReadFile(txtPath)
+	if err != nil || len(diskBOM) < 3 || diskBOM[0] != 0xEF || diskBOM[1] != 0xBB || diskBOM[2] != 0xBF {
+		t.Fatalf("expected UTF-8 BOM prefix on disk, err=%v head=%x", err, diskBOM[:min(len(diskBOM), 4)])
+	}
+
+	// ReopenWithEncoding reads directly from disk without a cached DiskRaw copy.
+	if err := doc.ReopenWithEncoding(core.EncUTF8BOM); err != nil {
+		t.Fatalf("ReopenWithEncoding failed: %v", err)
+	}
+
+	// Entering Split mode lazily allocates Secondary; entering Diff mode lazily allocates DiffBase + Diff.
+	a.ViewMode.Set(1)
+	tt.Frame()
+	if doc.Secondary == nil {
+		t.Fatalf("expected Split mode to lazily create Secondary editor state")
+	}
+	a.ViewMode.Set(2)
+	tt.Frame()
+	if doc.DiffBase == nil || doc.Diff == nil {
+		t.Fatalf("expected Diff mode to lazily create DiffBase and Diff state")
+	}
+	a.ViewMode.Set(0)
+	tt.Frame()
+}
+
+func BenchmarkLargeFileStatsAndInspect(b *testing.B) {
+	tmp := b.TempDir()
+	txtPath := filepath.Join(tmp, "large.txt")
+	// Build a ~10 MB plain-text file.
+	line := "2026-12-22 14:20:00 [INFO] Kapok 木棉编辑器 内存与性能基准测试 line content\n"
+	var sb strings.Builder
+	sb.Grow(10 * 1024 * 1024)
+	for sb.Len() < 10*1024*1024 {
+		sb.WriteString(line)
+	}
+	if err := os.WriteFile(txtPath, []byte(sb.String()), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	doc, err := OpenFileDocument(txtPath, theme.Resolve("kapok-paper", false), core.DefaultSettings())
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.Run("StreamingStatsUncached", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			doc.statsValid = false
+			_ = doc.Stats()
+		}
+	})
+	b.Run("StreamingStatsCached", func(b *testing.B) {
+		b.ReportAllocs()
+		_ = doc.Stats()
+		for b.Loop() {
+			_ = doc.Stats()
+		}
+	})
+	b.Run("UnicodeInspectAtOffset", func(b *testing.B) {
+		b.ReportAllocs()
+		mid := doc.Buffer.Len() / 2
+		for b.Loop() {
+			_, _ = inspectBufferAtOffset(doc.Buffer, mid)
+		}
+	})
+	b.Run("StreamingUTF8Save", func(b *testing.B) {
+		b.ReportAllocs()
+		outPath := filepath.Join(tmp, "out.txt")
+		for b.Loop() {
+			if err := doc.Save(outPath, false); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
 }

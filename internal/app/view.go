@@ -84,6 +84,30 @@ func (a *App) View() {
 		})
 	})
 
+	// Persist session state (unsaved drafts, caret, scroll offset, language/encoding)
+	// with a gentle debounce so restarts, crashes, and macOS reboots never lose context.
+	ui.Effect(func() {
+		doc := a.Current()
+		if doc == nil {
+			return
+		}
+		doc.Primary.Version()
+		doc.Primary.Cursor()
+		doc.Primary.ScrollY()
+		doc.LangName.Get()
+		doc.Encoding.Get()
+		ui.Untrack(func() struct{} {
+			if !a.sessionActive && doc.IsWelcome && !doc.Buffer.Modified() {
+				return struct{}{}
+			}
+			if doc.Buffer.Modified() || !doc.IsWelcome {
+				a.sessionActive = true
+			}
+			a.SchedulePersistSession()
+			return struct{}{}
+		})
+	})
+
 	// Keep regex matches synchronized when the advanced regex bar is open.
 	ui.Effect(func() {
 		if !a.RegexFindOpen.Get() {
@@ -205,7 +229,7 @@ func (a *App) tabPill(d *Document) {
 		Label(d.Title.Get).
 		Role(ui.RoleTab).
 		Focusable().
-		OnClick(func() { a.ActiveID.Set(d.ID) }).
+		OnClick(func() { a.ActivateDoc(d.ID) }).
 		Style(s.Dynamic(func() s.Attr {
 			p := a.Theme.Get()
 			st := s.Of(
@@ -318,14 +342,14 @@ var sidebarSpring = ui.Animation{
 // preserving drag-to-resize handles and double-click width reset on both sidebars.
 func (a *App) buildWorkspace() {
 	ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
-		a.animatedSidePane(a.ShowSidebar, a.SidebarWidth, 170, 360, 228, false, func() {
-			a.buildSidebar()
+		a.animatedSidePane(a.ShowSidebar, a.SidebarWidth, 170, 360, 228, false, func(visible func() bool) {
+			a.buildSidebar(visible)
 		})
 		ui.Box().Style(s.Grow(1), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
 			a.buildEditorStage()
 		})
-		a.animatedSidePane(a.ShowInspector, a.InspectorWidth, 220, 380, 272, true, func() {
-			a.buildInspector()
+		a.animatedSidePane(a.ShowInspector, a.InspectorWidth, 220, 380, 272, true, func(visible func() bool) {
+			a.buildInspector(visible)
 		})
 	})
 }
@@ -335,7 +359,7 @@ func (a *App) animatedSidePane(
 	width *ui.Signal[float32],
 	minW, maxW, resetW float32,
 	rightSide bool,
-	content func(),
+	content func(visible func() bool),
 ) {
 	progress := ui.AnimateTo(func() float32 {
 		if open.Get() {
@@ -343,6 +367,7 @@ func (a *App) animatedSidePane(
 		}
 		return 0
 	}, sidebarSpring)
+	visible := ui.NewMemo(func() bool { return open.Get() || progress.Get() > 0.002 })
 
 	hovered := ui.NewSignal(false)
 	dragging := ui.NewSignal(false)
@@ -436,12 +461,12 @@ func (a *App) animatedSidePane(
 					s.NoShrink(true),
 					s.Opacity(0.25+0.75*t),
 				)
-			})).Children(content)
+			})).Children(func() { content(visible.Get) })
 		})
 	}
 
 	ui.Row().
-		Hidden(func() bool { return !open.Get() && progress.Get() <= 0.002 }).
+		Hidden(func() bool { return !visible.Get() }).
 		Style(s.Height(s.Fill), s.NoShrink(true)).
 		Children(func() {
 			if rightSide {
@@ -455,7 +480,7 @@ func (a *App) animatedSidePane(
 }
 
 // buildSidebar draws the quiet Files + Outline sidebar.
-func (a *App) buildSidebar() {
+func (a *App) buildSidebar(visible func() bool) {
 	ui.Column().Style(s.Dynamic(func() s.Attr {
 		p := a.Theme.Get()
 		return s.Of(
@@ -481,7 +506,7 @@ func (a *App) buildSidebar() {
 				if tab == 0 {
 					a.sidebarFilesPane()
 				} else {
-					a.sidebarOutlinePane()
+					a.sidebarOutlinePane(visible)
 				}
 				return struct{}{}
 			})
@@ -511,7 +536,7 @@ func (a *App) sidebarFilesPane() {
 						Label(d.Title.Get).
 						Role(ui.RoleButton).
 						Focusable().
-						OnClick(func() { a.ActiveID.Set(d.ID) }).
+						OnClick(func() { a.ActivateDoc(d.ID) }).
 						Style(s.Dynamic(func() s.Attr {
 							st := s.Of(
 								s.Width(s.Fill),
@@ -623,9 +648,12 @@ func (a *App) renderFileNodes(nodes []*core.FileNode, depth int) {
 	}
 }
 
-func (a *App) sidebarOutlinePane() {
+func (a *App) sidebarOutlinePane(visible func() bool) {
 	ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 		ui.Dynamic(func() {
+			if !visible() {
+				return
+			}
 			doc := a.Current()
 			if doc == nil {
 				return
@@ -706,11 +734,21 @@ func (a *App) buildEditorStage() {
 				if doc == nil {
 					return struct{}{}
 				}
+				if y := doc.pendingScrollY; y > 0 && mode != 2 {
+					doc.pendingScrollY = 0
+					targetDoc := doc
+					if a.postUI != nil {
+						a.postUI(func() {
+							targetDoc.Primary.SetScrollY(y)
+						})
+					}
+				}
 				switch mode {
 				case 1:
+					sec := doc.EnsureSecondary(a.Theme.Peek(), a.currentSettings())
 					sp := ui.SplitPercent(a.SplitPercent,
 						func() { a.elasticEditorView(doc.Primary, true) },
-						func() { a.elasticEditorView(doc.Secondary, false) },
+						func() { a.elasticEditorView(sec, false) },
 					).Reset(50)
 					sp.Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
 				case 2:
@@ -727,6 +765,7 @@ func (a *App) buildEditorStage() {
 // Editor elastic overscroll physics and wrapper live in elastic.go (elasticEditorView).
 
 func (a *App) buildDiffView(doc *Document) {
+	diff := doc.EnsureDiff(a.Theme.Peek(), a.currentSettings())
 	ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 		ui.Row().Style(
 			s.Width(s.Fill), s.Align(s.Center), s.Gap(10),
@@ -743,14 +782,14 @@ func (a *App) buildDiffView(doc *Document) {
 				})
 			})
 			ui.Text(func() string {
-				add, del := doc.Diff.Stats()
+				add, del := diff.Stats()
 				return fmt.Sprintf("+%d  −%d", add, del)
 			}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 			ui.Box().Style(s.Grow(1))
 			ui.Button(func() string { return a.T().BackToEdit }).Style(s.FontSize(11.5), s.Padding(3, 10)).OnClick(func() { a.ViewMode.Set(0) })
 		})
 
-		ui.Show(func() bool { return len(doc.Diff.Hunks()) == 0 && !doc.Diff.Comparing() }, func() {
+		ui.Show(func() bool { return len(diff.Hunks()) == 0 && !diff.Comparing() }, func() {
 			ui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Align(s.Center), s.Justify(s.Center), s.Gap(6)).Children(func() {
 				ui.Text(func() string { return a.T().NoChangesTitle }).Style(s.FontSize(15), s.FontWeight(s.Semibold))
 				ui.Text(func() string { return a.T().NoChangesDesc }).Style(s.FontSize(12.5), s.TextColor(s.Palette.TextMuted))
@@ -759,8 +798,8 @@ func (a *App) buildDiffView(doc *Document) {
 			ui.Dynamic(func() {
 				layout := editor.DiffLayout(a.DiffLayout.Get())
 				ui.Untrack(func() struct{} {
-					doc.Diff.Layout = layout
-					editor.DiffView(doc.Diff).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
+					diff.Layout = layout
+					editor.DiffView(diff).Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0))
 					return struct{}{}
 				})
 			})
@@ -844,7 +883,7 @@ func (a *App) buildRegexFindBar() {
 
 // buildInspector renders the quiet right-side Document Stats, Unicode Character Inspector,
 // Encoding & Incompatible Characters checker, and quick Typography controls.
-func (a *App) buildInspector() {
+func (a *App) buildInspector(visible func() bool) {
 	ui.Column().Style(s.Dynamic(func() s.Attr {
 		p := a.Theme.Get()
 		return s.Of(
@@ -862,9 +901,9 @@ func (a *App) buildInspector() {
 
 		ui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-				a.inspectorStatsCard()
-				a.inspectorUnicodeCard()
-				a.inspectorEncodingCard()
+				a.inspectorStatsCard(visible)
+				a.inspectorUnicodeCard(visible)
+				a.inspectorEncodingCard(visible)
 				a.inspectorQuickTypographyCard()
 			})
 		})
@@ -886,9 +925,12 @@ func inspectorCardDyn(title func() string, body func()) {
 	})
 }
 
-func (a *App) inspectorStatsCard() {
+func (a *App) inspectorStatsCard(visible func() bool) {
 	inspectorCardDyn(func() string { return a.T().OverviewCard }, func() {
 		ui.Dynamic(func() {
+			if !visible() {
+				return
+			}
 			tr := a.T()
 			doc := a.Current()
 			if doc == nil {
@@ -896,7 +938,7 @@ func (a *App) inspectorStatsCard() {
 			}
 			doc.Primary.Version()
 			doc.Primary.Selections()
-			st := core.ComputeStats(doc.Buffer.String())
+			st := doc.Stats()
 			sel := doc.Primary.SelectedText()
 			path := doc.Path.Get()
 			ui.Untrack(func() struct{} {
@@ -928,9 +970,28 @@ func (a *App) inspectorStatsCard() {
 	})
 }
 
-func (a *App) inspectorUnicodeCard() {
+func inspectBufferAtOffset(b *editor.Buffer, off int) (core.CharInfo, bool) {
+	n := b.Len()
+	if n == 0 {
+		return core.CharInfo{}, false
+	}
+	if off < 0 {
+		off = 0
+	}
+	if off >= n {
+		start := max(0, n-4)
+		return core.InspectAtOffset(b.Slice(start, n), n-start)
+	}
+	end := min(n, off+4)
+	return core.InspectAtOffset(b.Slice(off, end), 0)
+}
+
+func (a *App) inspectorUnicodeCard(visible func() bool) {
 	inspectorCardDyn(func() string { return a.T().UnicodeCard }, func() {
 		ui.Dynamic(func() {
+			if !visible() {
+				return
+			}
 			tr := a.T()
 			doc := a.Current()
 			if doc == nil {
@@ -938,7 +999,7 @@ func (a *App) inspectorUnicodeCard() {
 			}
 			doc.Primary.Version()
 			off := doc.Primary.Cursor()
-			info, ok := core.InspectAtOffset(doc.Buffer.String(), off)
+			info, ok := inspectBufferAtOffset(doc.Buffer, off)
 			ui.Untrack(func() struct{} {
 				if !ok {
 					ui.Text(tr.UnicodeEmptyHint).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
@@ -971,9 +1032,12 @@ func (a *App) inspectorUnicodeCard() {
 	})
 }
 
-func (a *App) inspectorEncodingCard() {
+func (a *App) inspectorEncodingCard(visible func() bool) {
 	inspectorCardDyn(func() string { return a.T().EncodingCard }, func() {
 		ui.Dynamic(func() {
+			if !visible() {
+				return
+			}
 			tr := a.T()
 			doc := a.Current()
 			if doc == nil {
@@ -982,7 +1046,10 @@ func (a *App) inspectorEncodingCard() {
 			doc.Primary.Version()
 			enc := doc.Encoding.Get()
 			info := core.LookupEncoding(enc)
-			issues := core.FindIncompatibleChars(doc.Buffer.String(), enc, 30)
+			var issues []core.IncompatibleChar
+			if !core.IsUnicodeEncoding(enc) {
+				issues = core.FindIncompatibleChars(doc.Buffer.String(), enc, 30)
+			}
 			ui.Untrack(func() struct{} {
 				kvRow(tr.CurrentEncoding, info.Name)
 				kvRow(tr.LineEndingLabel, doc.LineEnding.Get())
@@ -1103,7 +1170,7 @@ func (a *App) buildStatusBar() {
 				return ""
 			}
 			doc.Primary.Version()
-			st := core.ComputeStats(doc.Buffer.String())
+			st := doc.Stats()
 			return fmt.Sprintf(tr.DocStatsFmt, st.Lines, st.Words, st.Chars)
 		}).Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted), s.SingleLine(true))
 

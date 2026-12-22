@@ -24,33 +24,172 @@ func ComputeStats(text string) DocumentStats {
 	if text == "" {
 		return DocumentStats{Lines: 1}
 	}
-	st := DocumentStats{
-		Lines: 1,
-		Bytes: len(text),
+	var w StatsWriter
+	_, _ = w.WriteString(text)
+	return w.Stats()
+}
+
+// StatsWriter computes DocumentStats incrementally as bytes or strings are streamed into it
+// (e.g. via editor.Buffer.WriteTo), avoiding full-document string or []byte allocations on large files.
+type StatsWriter struct {
+	st     DocumentStats
+	inWord bool
+	seen   bool
+	rem    [utf8.UTFMax]byte
+	remLen int
+}
+
+// WriteString implements io.StringWriter so rope.Text.WriteTo streams string chunks
+// with zero heap allocations.
+func (w *StatsWriter) WriteString(s string) (int, error) {
+	if len(s) == 0 {
+		return 0, nil
 	}
-	inWord := false
-	for _, r := range text {
-		st.Chars++
-		if r == '\n' {
-			st.Lines++
+	w.seen = true
+	w.st.Bytes += len(s)
+
+	data := s
+	if w.remLen > 0 {
+		for len(data) > 0 && w.remLen < utf8.UTFMax {
+			w.rem[w.remLen] = data[0]
+			w.remLen++
+			data = data[1:]
+			for w.remLen > 0 && utf8.FullRune(w.rem[:w.remLen]) {
+				r, sz := utf8.DecodeRune(w.rem[:w.remLen])
+				w.st, w.inWord = stepStatsRune(w.st, w.inWord, r)
+				copy(w.rem[:], w.rem[sz:w.remLen])
+				w.remLen -= sz
+			}
+			if w.remLen == 0 {
+				break
+			}
 		}
-		if unicode.IsSpace(r) {
-			inWord = false
+	}
+
+	i := 0
+	for i < len(data) {
+		b := data[i]
+		if b < utf8.RuneSelf {
+			w.st.Chars++
+			if b == '\n' {
+				w.st.Lines++
+				w.inWord = false
+			} else if b == ' ' || b == '\t' || b == '\r' || b == '\v' || b == '\f' {
+				w.inWord = false
+			} else {
+				w.st.NonWSChars++
+				if !w.inWord {
+					w.st.Words++
+					w.inWord = true
+				}
+			}
+			i++
 			continue
 		}
-		st.NonWSChars++
-		// Treat CJK ideographs individually as words when counting mixed prose/code.
-		if isCJKWordRune(r) {
-			st.Words++
-			inWord = false
-			continue
+		if !utf8.FullRuneInString(data[i:]) {
+			w.remLen = copy(w.rem[:], data[i:])
+			break
 		}
-		if !inWord {
-			st.Words++
-			inWord = true
+		r, sz := utf8.DecodeRuneInString(data[i:])
+		w.st, w.inWord = stepStatsRune(w.st, w.inWord, r)
+		i += sz
+	}
+	return len(s), nil
+}
+
+// Write implements io.Writer, handling UTF-8 runes split across arbitrary chunk boundaries.
+func (w *StatsWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	w.seen = true
+	w.st.Bytes += len(p)
+
+	data := p
+	if w.remLen > 0 {
+		for len(data) > 0 && w.remLen < utf8.UTFMax {
+			w.rem[w.remLen] = data[0]
+			w.remLen++
+			data = data[1:]
+			for w.remLen > 0 && utf8.FullRune(w.rem[:w.remLen]) {
+				r, sz := utf8.DecodeRune(w.rem[:w.remLen])
+				w.st, w.inWord = stepStatsRune(w.st, w.inWord, r)
+				copy(w.rem[:], w.rem[sz:w.remLen])
+				w.remLen -= sz
+			}
+			if w.remLen == 0 {
+				break
+			}
 		}
 	}
-	return st
+
+	i := 0
+	for i < len(data) {
+		b := data[i]
+		if b < utf8.RuneSelf {
+			w.st.Chars++
+			if b == '\n' {
+				w.st.Lines++
+				w.inWord = false
+			} else if b == ' ' || b == '\t' || b == '\r' || b == '\v' || b == '\f' {
+				w.inWord = false
+			} else {
+				w.st.NonWSChars++
+				if !w.inWord {
+					w.st.Words++
+					w.inWord = true
+				}
+			}
+			i++
+			continue
+		}
+		if !utf8.FullRune(data[i:]) {
+			w.remLen = copy(w.rem[:], data[i:])
+			break
+		}
+		r, sz := utf8.DecodeRune(data[i:])
+		w.st, w.inWord = stepStatsRune(w.st, w.inWord, r)
+		i += sz
+	}
+	return len(p), nil
+}
+
+// Stats returns the accumulated DocumentStats (safe to call without mutating w).
+func (w *StatsWriter) Stats() DocumentStats {
+	if !w.seen {
+		return DocumentStats{Lines: 1}
+	}
+	out := w.st
+	inWord := w.inWord
+	rem := w.rem[:w.remLen]
+	for len(rem) > 0 {
+		r, sz := utf8.DecodeRune(rem)
+		rem = rem[sz:]
+		out, inWord = stepStatsRune(out, inWord, r)
+	}
+	out.Lines++
+	return out
+}
+
+func stepStatsRune(st DocumentStats, inWord bool, r rune) (DocumentStats, bool) {
+	st.Chars++
+	if r == '\n' {
+		st.Lines++
+	}
+	if unicode.IsSpace(r) {
+		return st, false
+	}
+	st.NonWSChars++
+	// Treat CJK ideographs individually as words when counting mixed prose/code.
+	if isCJKWordRune(r) {
+		st.Words++
+		return st, false
+	}
+	if !inWord {
+		st.Words++
+		return st, true
+	}
+	return st, true
 }
 
 func isCJKWordRune(r rune) bool {

@@ -1079,6 +1079,10 @@ func (a *App) fontChoiceCard(family string, nameFn func() string, badge string) 
 }
 
 func (a *App) settingsEditorSection() {
+	// Register bundled open-source fonts lazily only when the user actually visits
+	// the Editor & Typography font picker so preview cards display their real typefaces.
+	assets.RegisterBundledFonts()
+
 	// Section 1: Open-Source Editor Font Picker (System Default + 5 bundled OFL fonts + local monospace).
 	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		ui.Text(func() string { return a.T().FontFamilyLabel }).

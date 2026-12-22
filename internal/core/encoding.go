@@ -268,14 +268,24 @@ type IncompatibleChar struct {
 	Reason string
 }
 
+// IsUnicodeEncoding reports whether id can encode every valid Unicode scalar value
+// without loss, letting callers skip incompatible-character scans cleanly.
+func IsUnicodeEncoding(id EncodingID) bool {
+	switch id {
+	case EncUTF8, EncUTF8BOM, EncUTF16LE, EncUTF16BE:
+		return true
+	default:
+		return false
+	}
+}
+
 // FindIncompatibleChars scans text for runes that cannot round-trip cleanly into id.
 // This mirrors CotEditor's signature Incompatible Characters inspector.
 func FindIncompatibleChars(text string, id EncodingID, limit int) []IncompatibleChar {
 	if limit <= 0 {
 		limit = 200
 	}
-	switch id {
-	case EncUTF8, EncUTF8BOM, EncUTF16LE, EncUTF16BE:
+	if IsUnicodeEncoding(id) {
 		// All valid Unicode scalar values are representable in UTF-8 and UTF-16.
 		return nil
 	}
