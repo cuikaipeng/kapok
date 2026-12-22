@@ -514,27 +514,67 @@ func TestKapokNativeUIWorkflow(t *testing.T) {
 		t.Fatalf("clicking 不保存 should close the modified tab")
 	}
 
-	// (c) Auto-Save enabled (default): editing a disk-backed file auto-saves quietly after debounce!
+	// (c) Auto-Save enabled (default): editing a disk-backed file auto-saves quietly after debounce,
+	// AND reactive doc.Modified (which drives the tab blue dot) clears immediately WITHOUT clicking!
 	a.AutoSave.Set(true)
 	a.OpenFilePath(samplePath)
 	tt.Frame()
 	fileDoc := a.CurrentPeek()
 	fileDoc.ReplaceAllText(fileDoc.Buffer.String() + "// auto-saved seamlessly\n")
 	tt.Frame()
+	if !fileDoc.Modified.Peek() {
+		t.Fatalf("expected reactive fileDoc.Modified to be true after edit")
+	}
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		tt.Frame()
-		if !fileDoc.Buffer.Modified() {
+		if !fileDoc.Modified.Peek() {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	if fileDoc.Buffer.Modified() {
-		t.Fatalf("expected AutoSave to save modified disk-backed file automatically")
+	if fileDoc.Buffer.Modified() || fileDoc.Modified.Peek() {
+		t.Fatalf("expected AutoSave to clear both Buffer.Modified and reactive tab-dot Modified immediately without clicking")
 	}
 	autoSavedBytes, err := os.ReadFile(samplePath)
 	if err != nil || !strings.Contains(string(autoSavedBytes), "// auto-saved seamlessly") {
 		t.Fatalf("expected auto-saved content on disk, err=%v content=%q", err, string(autoSavedBytes))
+	}
+
+	// (c2) Manual Save (Cmd+S / SaveActive) clears reactive tab-dot Modified immediately without clicking!
+	a.AutoSave.Set(false)
+	tt.Type("// manual save dot test\n")
+	tt.Frame()
+	if !fileDoc.Modified.Peek() {
+		t.Fatalf("expected reactive Modified=true after typing")
+	}
+	a.SaveActive()
+	tt.Frame()
+	if fileDoc.Modified.Peek() {
+		t.Fatalf("expected manual SaveActive to clear reactive tab-dot Modified immediately without clicking")
+	}
+
+	// (c3) Keyboard typing with AutoSave ON saves and clears reactive tab-dot Modified automatically without any click!
+	a.AutoSave.Set(true)
+	tt.Type("// typed autosave dot test\n")
+	tt.Frame()
+	if !fileDoc.Modified.Peek() {
+		t.Fatalf("expected reactive Modified=true immediately after typing")
+	}
+	deadline2 := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline2) {
+		tt.Frame()
+		if !fileDoc.Modified.Peek() {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if fileDoc.Modified.Peek() || fileDoc.Buffer.Modified() {
+		t.Fatalf("expected keyboard-typed AutoSave to clear reactive tab-dot Modified automatically without clicking")
+	}
+	autoSavedBytes2, err := os.ReadFile(samplePath)
+	if err != nil || !strings.Contains(string(autoSavedBytes2), "// typed autosave dot test") {
+		t.Fatalf("expected keyboard-typed auto-saved content on disk, err=%v", err)
 	}
 
 	// (d) With Auto-Save OFF, closing a modified disk file prompts and clicking Save persists & closes.
@@ -568,7 +608,7 @@ func TestKapokNativeUIWorkflow(t *testing.T) {
 		sb.WriteByte('\n')
 	}
 	longTab.ReplaceAllText(sb.String())
-	longTab.Buffer.MarkSaved()
+	longTab.MarkSaved()
 	tt.Advance(400 * time.Millisecond)
 	edCenter := ui.Point{X: 600, Y: 400}
 	tt.Scroll(edCenter, 0, 500)

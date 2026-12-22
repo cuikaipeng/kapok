@@ -35,6 +35,7 @@ type Document struct {
 	Diff      *editor.DiffState // lazily allocated only when entering Diff View
 
 	Modified *ui.Memo[bool]
+	saveRev  *ui.Signal[uint64] // bumped on MarkSaved/Reset so d.Modified reacts immediately without needing a caret move
 
 	IsWelcome bool
 
@@ -88,15 +89,30 @@ func newDocument(title, path, text string, enc core.EncodingID, lang *editor.Lan
 		LineEnding:       ui.NewSignal(displayLineEnding(buf)),
 		Buffer:           buf,
 		Primary:          primary,
+		saveRev:          ui.NewSignal(uint64(0)),
 		lastAutoSpaceVer: buf.Version(),
 		lastAutoSpaceLen: buf.Len(),
 	}
 	d.Modified = ui.NewMemo(func() bool {
 		d.Primary.Version()
+		d.saveRev.Get()
 		return d.Buffer.Modified()
 	})
 	d.ApplyAppearance(preset, cfg)
 	return d
+}
+
+// MarkSaved marks the current buffer content as clean and notifies reactive UI bindings
+// (tab indicator dot, sidebar dot, native window edited state) immediately.
+func (d *Document) MarkSaved() {
+	d.Buffer.MarkSaved()
+	d.notifySavedState()
+}
+
+func (d *Document) notifySavedState() {
+	if d.saveRev != nil {
+		d.saveRev.Set(d.saveRev.Peek() + 1)
+	}
 }
 
 // EnsureSecondary lazily allocates the split-pane secondary editor state on first use.
@@ -200,6 +216,7 @@ func (d *Document) RefreshWelcomeLanguage(lang i18n.Lang) {
 	d.lastAutoSpaceVer = d.Buffer.Version()
 	d.lastAutoSpaceLen = d.Buffer.Len()
 	d.statsValid = false
+	d.notifySavedState()
 	d.Primary.Refresh()
 	if d.Secondary != nil {
 		d.Secondary.Refresh()
@@ -431,7 +448,7 @@ func (d *Document) Save(targetPath string, replaceUnsupported bool) error {
 	d.Path.Set(abs)
 	d.Title.Set(filepath.Base(abs))
 	d.IsWelcome = false
-	d.Buffer.MarkSaved()
+	d.MarkSaved()
 
 	if d.Buffer.Language() == nil {
 		sample := d.Buffer.Slice(0, min(d.Buffer.Len(), 4096))
@@ -469,6 +486,7 @@ func (d *Document) ReopenWithEncoding(enc core.EncodingID) error {
 	d.lastAutoSpaceVer = d.Buffer.Version()
 	d.lastAutoSpaceLen = d.Buffer.Len()
 	d.statsValid = false
+	d.notifySavedState()
 	d.Encoding.Set(enc)
 	d.LineEnding.Set(displayLineEnding(d.Buffer))
 	d.Primary.Refresh()
@@ -507,6 +525,7 @@ func (d *Document) SetLineEnding(ending string) {
 	d.Buffer.SetLineEnding(ending)
 	d.LineEnding.Set(displayLineEnding(d.Buffer))
 	d.statsValid = false
+	d.notifySavedState()
 	d.Primary.Refresh()
 	if d.Secondary != nil {
 		d.Secondary.Refresh()
@@ -522,6 +541,7 @@ func (d *Document) ReplaceAllText(next string) {
 	d.lastAutoSpaceVer = d.Buffer.Version()
 	d.lastAutoSpaceLen = d.Buffer.Len()
 	d.statsValid = false
+	d.notifySavedState()
 	d.Primary.Refresh()
 	if d.Secondary != nil {
 		d.Secondary.Refresh()

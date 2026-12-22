@@ -14,7 +14,7 @@ import (
 
 const (
 	// AppVersion is Kapok's semantic version (aligned with mygo.json).
-	AppVersion = "0.1.1"
+	AppVersion = "0.1.2"
 	// GitHubRepo is the upstream repository checked for new releases.
 	GitHubRepo = "cuikaipeng/kapok"
 )

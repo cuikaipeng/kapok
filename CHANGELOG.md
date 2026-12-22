@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2
+
+Instant saved-state indicator reactivity for both Manual Save and Auto-Save.
+
+### Fixes
+- **Instant Saved Indicator Sync**: Fixed a reactivity bug where `Document.Modified` did not immediately recompute on `MarkSaved()`, causing the tab's modified blue dot, sidebar dot, and window title indicator to linger after pressing `Cmd/Ctrl+S` or after Auto-Save completed until the user clicked inside the document.
+
 ## 0.1.1
 
 Session restoration across restarts & OS reboots, plus major cross-platform memory optimizations.

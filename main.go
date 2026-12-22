@@ -209,7 +209,7 @@ func main() {
 				if err == nil && res.Button == 1 {
 					win.Update(func() {
 						for _, d := range kapok.Docs.Peek() {
-							d.Buffer.MarkSaved()
+							d.MarkSaved()
 						}
 						kapok.PersistSession()
 						win.Close()
