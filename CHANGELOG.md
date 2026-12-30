@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.3
+
+Cut macOS installer & disk footprint in half, gzip-compressed bundled fonts, eliminated eager Settings font memory overhead, and added deep-idle GC reclaim.
+
+### Highlights
+- **Dedicated macOS Apple Silicon & Intel Builds**: Split macOS into `Kapok-0.1.3-macOS-Apple-Silicon.dmg` (**8.3 MB**, **23.1 MB** installed) and `Kapok-0.1.3-macOS-Intel.dmg` (**9.5 MB**, **25.1 MB** installed) — cutting download size by ~49% and installed disk footprint by ~54% compared to the Universal bundle.
+- **Gzip-Compressed Bundled Fonts & Strictly Lazy Font Picker**: Compressed all 10 embedded open-source TTFs (`2.4 MB → 1.1 MB`), saving ~1.3 MB per architecture; visiting **Settings → Editor & Typography** no longer pre-registers all 5 font families or eagerly scans every OS font via CoreText/DirectWrite (local system monospace fonts are now scanned on demand via button click).
+- **Deep-Idle Background Memory Reclaim**: Added a 60-second background idle `runtime.GC()` + `debug.FreeOSMemory()` pass (skipped when idle with zero new allocations) alongside the 5-second blur trim, keeping multi-day sessions lean at 0.0% idle CPU/GPU.
+- **Removed Duplicate Build Icon Copy**: Moved source icon to `build/icon.png` so the 428 KB raw PNG is no longer duplicated into `Contents/Resources/` or beside platform executables.
+
 ## 0.1.2
 
 Instant saved-state indicator reactivity for both Manual Save and Auto-Save.

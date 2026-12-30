@@ -4,6 +4,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -93,19 +94,44 @@ func main() {
 		kapok.PersistSession()
 	})
 
-	// When Kapok sits inactive in the background, gently return idle Go heap pages to the OS
-	// (OnDidResignActive covers macOS; main window OnBlur/OnFocus covers Windows & Linux too).
+	// When Kapok sits inactive in the background, gently return idle Go heap pages to the OS:
+	// - After 5s: lightweight FreeOSMemory() to release already-free spans immediately.
+	// - After 60s of continuous background idle: run a single runtime.GC() + FreeOSMemory()
+	//   (only if new allocations occurred since the last idle reclaim) so multi-day sessions
+	//   stay lean with zero background polling overhead.
+	// OnDidResignActive covers macOS; main window OnBlur/OnFocus covers Windows & Linux too.
 	var (
-		bgTrimMu    sync.Mutex
-		bgTrimTimer *time.Timer
+		bgTrimMu        sync.Mutex
+		bgTrimTimer     *time.Timer
+		bgDeepTimer     *time.Timer
+		lastDeepGCAlloc uint64
 	)
 	scheduleBgTrim := func() {
 		bgTrimMu.Lock()
 		if bgTrimTimer != nil {
 			bgTrimTimer.Stop()
 		}
+		if bgDeepTimer != nil {
+			bgDeepTimer.Stop()
+		}
 		bgTrimTimer = time.AfterFunc(5*time.Second, func() {
 			debug.FreeOSMemory()
+		})
+		bgDeepTimer = time.AfterFunc(60*time.Second, func() {
+			var ms runtime.MemStats
+			runtime.ReadMemStats(&ms)
+			bgTrimMu.Lock()
+			changed := ms.TotalAlloc != lastDeepGCAlloc
+			bgTrimMu.Unlock()
+			if !changed {
+				return
+			}
+			runtime.GC()
+			debug.FreeOSMemory()
+			runtime.ReadMemStats(&ms)
+			bgTrimMu.Lock()
+			lastDeepGCAlloc = ms.TotalAlloc
+			bgTrimMu.Unlock()
 		})
 		bgTrimMu.Unlock()
 	}
@@ -114,6 +140,10 @@ func main() {
 		if bgTrimTimer != nil {
 			bgTrimTimer.Stop()
 			bgTrimTimer = nil
+		}
+		if bgDeepTimer != nil {
+			bgDeepTimer.Stop()
+			bgDeepTimer = nil
 		}
 		bgTrimMu.Unlock()
 	}

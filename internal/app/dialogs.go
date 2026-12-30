@@ -1061,29 +1061,30 @@ func (a *App) fontChoiceCard(family string, nameFn func() string, badge string) 
 			})
 		})
 
-		// Live font specimen rendered directly in this font family.
+		// Live font specimen: renders in the chosen bundled font once registered,
+		// without forcing CoreText/DirectWrite to load untouched fonts into memory.
 		ui.Box().Style(
 			s.Width(s.Fill), s.Padding(7, 9), s.Radius(6),
 			s.Background(s.Palette.Background),
 			s.BorderWidth(1), s.BorderColor(s.Palette.Border),
 		).Children(func() {
-			fontName := family
-			if fontName == "" {
-				fontName = "monospace"
-			}
-			ui.Text(`func Kapok() => "0O 1lI 木棉"`).Style(
-				s.Font(fontName), s.FontSize(12), s.TextColor(s.Palette.Text), s.SingleLine(true),
-			)
+			ui.Text(`func Kapok() => "0O 1lI 木棉"`).Style(s.Dynamic(func() s.Attr {
+				_ = a.FontFamily.Get()
+				fontName := "monospace"
+				if family != "" && assets.IsFontRegistered(family) {
+					fontName = family
+				}
+				return s.Of(s.Font(fontName), s.FontSize(12), s.TextColor(s.Palette.Text), s.SingleLine(true))
+			}))
 		})
 	})
 }
 
 func (a *App) settingsEditorSection() {
-	// Register bundled open-source fonts lazily only when the user actually visits
-	// the Editor & Typography font picker so preview cards display their real typefaces.
-	assets.RegisterBundledFonts()
-
-	// Section 1: Open-Source Editor Font Picker (System Default + 5 bundled OFL fonts + local monospace).
+	// Keep bundled fonts and OS system font enumeration strictly on-demand so visiting
+	// Editor settings (e.g. to toggle Auto-Save) never permanently loads 5 TTF families
+	// or triggers a full CoreText system font scan into native heap memory.
+	// Section 1: Open-Source Editor Font Picker (System Default + 5 bundled OFL fonts + on-demand local monospace).
 	ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		ui.Text(func() string { return a.T().FontFamilyLabel }).
 			Style(s.FontSize(13), s.FontWeight(s.Semibold))
@@ -1121,28 +1122,59 @@ func (a *App) settingsEditorSection() {
 			})
 		}
 
-		if sysFonts := installedSystemMonoFonts(); len(sysFonts) > 0 {
-			ui.Column().Style(
-				s.Width(s.Fill), s.Padding(11, 13), s.Gap(8), s.Radius(10),
-				s.Background(s.Palette.Surface),
-				s.BorderWidth(1), s.BorderColor(s.Palette.Border),
-			).Children(func() {
+		// Local system monospace fonts: only enumerate CoreText/DirectWrite when explicitly requested
+		// (or if the user already has a local system font active).
+		curFam := a.FontFamily.Peek()
+		initialLocal := curFam != "" && !assets.IsBundledFont(curFam)
+		scannedLocal := ui.NewSignal(initialLocal)
+		localFonts := ui.NewSignalFunc[[]string](nil, nil)
+		if initialLocal {
+			localFonts.Set(installedSystemMonoFonts())
+		}
+
+		ui.Column().Style(
+			s.Width(s.Fill), s.Padding(11, 13), s.Gap(8), s.Radius(10),
+			s.Background(s.Palette.Surface),
+			s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+		).Children(func() {
+			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 				ui.Text(func() string { return a.T().FontSystemGroup }).
-					Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted))
-				ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
-					limit := min(len(sysFonts), 12)
-					for _, name := range sysFonts[:limit] {
-						fam := name
-						pillChoiceBtn(
-							func() string { return fam },
-							func() bool { return a.FontFamily.Get() == fam },
-							false,
-							func() { a.SetFontFamily(fam) },
-						)
-					}
+					Style(s.FontSize(11.5), s.FontWeight(s.Medium), s.TextColor(s.Palette.TextMuted), s.Grow(1))
+				ui.Show(func() bool { return !scannedLocal.Get() }, func() {
+					ui.Button(func() string { return a.T().FontScanLocalBtn }).
+						Style(s.FontSize(11.5), s.Padding(4, 10)).
+						OnClick(func() {
+							localFonts.Set(installedSystemMonoFonts())
+							scannedLocal.Set(true)
+						})
 				})
 			})
-		}
+			ui.Show(scannedLocal, func() {
+				ui.Dynamic(func() {
+					sysFonts := localFonts.Get()
+					ui.Untrack(func() struct{} {
+						if len(sysFonts) == 0 {
+							ui.Text(func() string { return a.T().FontNoLocalHint }).
+								Style(s.FontSize(11.5), s.TextColor(s.Palette.TextMuted))
+							return struct{}{}
+						}
+						ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(6)).Children(func() {
+							limit := min(len(sysFonts), 12)
+							for _, name := range sysFonts[:limit] {
+								fam := name
+								pillChoiceBtn(
+									func() string { return fam },
+									func() bool { return a.FontFamily.Get() == fam },
+									false,
+									func() { a.SetFontFamily(fam) },
+								)
+							}
+						})
+						return struct{}{}
+					})
+				})
+			})
+		})
 	})
 
 	// Section 2: Typography controls (clean single-line macOS grouped card).

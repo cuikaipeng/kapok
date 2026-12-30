@@ -12,6 +12,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/cuikaipeng/kapok/assets"
 	"github.com/cuikaipeng/kapok/internal/core"
 	"github.com/cuikaipeng/kapok/internal/i18n"
 	"github.com/cuikaipeng/kapok/internal/theme"
@@ -314,11 +315,22 @@ func TestKapokNativeUIWorkflow(t *testing.T) {
 	if !ttSet.HasText("编辑器字体") || !ttSet.HasText("JetBrains Mono") || !ttSet.HasText("Fira Code") || !ttSet.HasText("IBM Plex Mono") {
 		t.Fatalf("expected open-source font picker in Editor settings pane, texts=%q", ttSet.Texts())
 	}
-	// Click JetBrains Mono card and verify editor font family updates live and persists.
+	// Visiting Editor settings must NOT eagerly register unused bundled fonts into CoreText/DirectWrite!
+	if assets.IsFontRegistered("JetBrains Mono") || assets.IsFontRegistered("IBM Plex Mono") || assets.IsFontRegistered("Hack") {
+		t.Fatalf("visiting Editor settings must keep untouched bundled fonts unregistered")
+	}
+	if !ttSet.HasText("扫描本机已安装等宽字体") {
+		t.Fatalf("expected on-demand local font scan button in Editor settings, texts=%q", ttSet.Texts())
+	}
+	// Click JetBrains Mono card and verify ONLY JetBrains Mono is lazily decompressed & registered!
 	if err := ttSet.Click("JetBrains Mono"); err != nil {
 		t.Fatalf("click JetBrains Mono font card failed: %v", err)
 	}
 	tt.Frame()
+	if !assets.IsFontRegistered("JetBrains Mono") || assets.IsFontRegistered("Hack") {
+		t.Fatalf("expected only selected JetBrains Mono to be registered, got JB=%v Hack=%v",
+			assets.IsFontRegistered("JetBrains Mono"), assets.IsFontRegistered("Hack"))
+	}
 	if a.FontFamily.Peek() != "JetBrains Mono" || a.CurrentPeek().Primary.Font.Family != "JetBrains Mono" {
 		t.Fatalf("expected editor font JetBrains Mono, got sig=%q state=%q", a.FontFamily.Peek(), a.CurrentPeek().Primary.Font.Family)
 	}

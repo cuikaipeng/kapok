@@ -119,7 +119,7 @@
 
 前往 **[GitHub Releases](https://github.com/cuikaipeng/kapok/releases/latest)** 下载各平台预编译包：
 
-- **macOS（Universal · 同时支持 Apple Silicon 与 Intel）**：下载 `Kapok-*-macOS-Universal.dmg` 拖入「应用程序」，或使用脚本一键校验签名安装：
+- **macOS（Apple Silicon / Intel 独立包，体积减半）**：按芯片下载 `Kapok-*-macOS-Apple-Silicon.dmg`（M 系列芯片）或 `Kapok-*-macOS-Intel.dmg` 拖入「应用程序」，或使用脚本自动识别芯片一键安装：
   ```sh
   curl -fsSL https://github.com/cuikaipeng/kapok/releases/latest/download/install.sh | sh
   ```

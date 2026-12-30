@@ -119,7 +119,7 @@ Inspired by the calm, focused craftsmanship of [CotEditor](https://github.com/co
 
 Grab prebuilt binaries from **[GitHub Releases](https://github.com/cuikaipeng/kapok/releases/latest)**:
 
-- **macOS (Universal — Apple Silicon & Intel)**: Download `Kapok-*-macOS-Universal.dmg` and drag **Kapok.app** to Applications, or install via script:
+- **macOS (Apple Silicon & Intel)**: Download `Kapok-*-macOS-Apple-Silicon.dmg` (M1–M4) or `Kapok-*-macOS-Intel.dmg` and drag **Kapok.app** to Applications, or install automatically via script:
   ```sh
   curl -fsSL https://github.com/cuikaipeng/kapok/releases/latest/download/install.sh | sh
   ```

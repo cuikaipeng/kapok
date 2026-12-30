@@ -83,7 +83,7 @@ jobs:
           fi
           rm -rf dist
           go tool mygo build \
-            -platform darwin/universal,windows/amd64,windows/arm64,linux/amd64,linux/arm64 \
+            -platform darwin/arm64,darwin/amd64,windows/amd64,windows/arm64,linux/amd64,linux/arm64 \
             -version "${{ steps.meta.outputs.version }}"
 
       - name: Stage release assets and generate release notes
@@ -101,7 +101,8 @@ jobs:
           mkdir -p "$STAGE"
 
           # 1. Platform-explicit user installers
-          cp "dist/darwin-universal/kapok-${VERSION}.dmg" "$STAGE/Kapok-${VERSION}-macOS-Universal.dmg"
+          cp "dist/darwin-arm64/kapok-${VERSION}-arm64.dmg" "$STAGE/Kapok-${VERSION}-macOS-Apple-Silicon.dmg"
+          cp "dist/darwin-amd64/kapok-${VERSION}-amd64.dmg" "$STAGE/Kapok-${VERSION}-macOS-Intel.dmg"
           cp "dist/windows-amd64/kapok-setup-${VERSION}-amd64.exe" "$STAGE/Kapok-${VERSION}-Windows-x64-Setup.exe"
           cp "dist/windows-arm64/kapok-setup-${VERSION}-arm64.exe" "$STAGE/Kapok-${VERSION}-Windows-arm64-Setup.exe"
           cp "dist/linux-amd64/kapok_${VERSION}_amd64.deb" "$STAGE/Kapok-${VERSION}-Linux-x64.deb"
@@ -110,7 +111,7 @@ jobs:
           cp "dist/linux-arm64/kapok-${VERSION}-1.aarch64.rpm" "$STAGE/Kapok-${VERSION}-Linux-arm64.rpm"
 
           # 2. Signed updater manifests, full archives, and binary delta patches
-          for p in darwin-universal windows-amd64 windows-arm64 linux-amd64 linux-arm64; do
+          for p in darwin-arm64 darwin-amd64 windows-amd64 windows-arm64 linux-amd64 linux-arm64; do
             cp "dist/$p/update-$p.json" "$STAGE/"
             cp "dist/$p/kapok-${VERSION}-$p.tar.gz" "$STAGE/"
             for d in dist/"$p"/*.delta; do
@@ -119,7 +120,7 @@ jobs:
           done
 
           # 3. Installer scripts and unified SHA256SUMS
-          cp "dist/darwin-universal/install.sh" "$STAGE/install.sh"
+          cp "dist/darwin-arm64/install.sh" "$STAGE/install.sh"
           cp "dist/windows-amd64/install.ps1" "$STAGE/install.ps1"
           (cd "$STAGE" && shasum -a 256 * > SHA256SUMS)
 
@@ -142,7 +143,8 @@ jobs:
 
           base = f"https://github.com/{repo}/releases/download/{tag}"
           rows = [
-              ("macOS", "Universal (Apple Silicon & Intel)", f"Kapok-{ver}-macOS-Universal.dmg"),
+              ("macOS", "Apple Silicon (`arm64`, M1–M4)", f"Kapok-{ver}-macOS-Apple-Silicon.dmg"),
+              ("macOS", "Intel (`x64` / `amd64`)", f"Kapok-{ver}-macOS-Intel.dmg"),
               ("Windows", "x64 (`amd64` Installer)", f"Kapok-{ver}-Windows-x64-Setup.exe"),
               ("Windows", "ARM64 (`arm64` Installer)", f"Kapok-{ver}-Windows-arm64-Setup.exe"),
               ("Linux (Debian / Ubuntu)", "x64 (`amd64`)", f"Kapok-{ver}-Linux-x64.deb"),

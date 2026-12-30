@@ -191,6 +191,8 @@ type Strings struct {
 	FontSystemDesc       string
 	FontBundledBadge     string
 	FontSystemGroup      string
+	FontScanLocalBtn     string
+	FontNoLocalHint      string
 	FontSizeDesc         string
 	LineHeightLabel      string
 	LineHeightDesc       string
@@ -478,6 +480,8 @@ var enStrings = &Strings{
 	FontSystemDesc:       "Native platform monospace font",
 	FontBundledBadge:     "Open Source",
 	FontSystemGroup:      "Installed Monospace Fonts",
+	FontScanLocalBtn:     "Scan Local Monospace Fonts",
+	FontNoLocalHint:      "No additional local monospace fonts found",
 	FontSizeDesc:         "Monospace editor font size (10 – 28 pt)",
 	LineHeightLabel:      "Line Height",
 	LineHeightDesc:       "Breathable vertical rhythm for prose and code",
@@ -787,6 +791,8 @@ var zhStrings = &Strings{
 	FontSystemDesc:       "跟随操作系统默认等宽字体",
 	FontBundledBadge:     "内置开源",
 	FontSystemGroup:      "系统已安装等宽字体",
+	FontScanLocalBtn:     "扫描本机已安装等宽字体",
+	FontNoLocalHint:      "未发现其他系统等宽字体",
 	FontSizeDesc:         "等宽代码字体大小（10 – 28 pt）",
 	LineHeightLabel:      "行高倍数",
 	LineHeightDesc:       "舒展的行距让长文与代码阅读更轻松",
